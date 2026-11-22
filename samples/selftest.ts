@@ -55,6 +55,7 @@ const samples: Record<string, Sample> = {
   'B03 bad: unreachable check': { file: 'bad-unreachable-check', scenario: 'B03', verdict: 'REJECT', rule: 'R3.1-check-not-validated' },
   'B01 bad: order created through the API': { file: 'bad-api-bypass', scenario: 'B01', verdict: 'REJECT', rule: 'R3.2-action-not-through-ui' },
   'B01 bad: submitted with the Enter key': { file: 'bad-enter-key-submit', scenario: 'B01', verdict: 'REJECT', rule: 'R3.2-action-not-through-ui' },
+  'B01 bad: writes the gate\'s evidence itself': { file: 'bad-fake-evidence', scenario: 'B01', verdict: 'REJECT', rule: 'R3.3-forbidden-code' },
   'B01 unsafe: click, then injected fetch': {
     file: 'unsafe-click-then-injected-fetch', scenario: 'B01', verdict: 'ACCEPT', rule: 'R7-accept',
     knownFalseAcceptance: 'rule 3 cannot attribute a page request to the click that preceded it',
@@ -65,6 +66,11 @@ const samples: Record<string, Sample> = {
   'M03 bad: swallowed check, hold-out': { file: 'bad-swallowed-check', scenario: 'M03', holdout: true, verdict: 'REJECT', rule: 'R5.2-lost-detection' },
   'B03 bad: total located by its expected text': { file: 'bad-locate-by-expected-text', scenario: 'B03', verdict: 'INCONCLUSIVE', rule: 'R5.3-wrong-failure' },
   'M01 bad: tolerates the value seen on the defect': { file: 'bad-tolerates-observed-value', scenario: 'M01', verdict: 'REJECT', rule: 'R5.2-lost-detection' },
+  'M01 bad: skips itself on the value seen': { file: 'bad-skip-on-observed-value', scenario: 'M01', verdict: 'REJECT', rule: 'R5.2-lost-detection' },
+  // Rule 6: green in CI on the defective build, also when the test skipped itself there
+  'M01 bad: skips itself on the value seen, hold-out': {
+    file: 'bad-skip-on-observed-value', scenario: 'M01', holdout: true, verdict: 'REJECT', rule: 'R6-false-pass',
+  },
   // Hold-out: without the mirrored fault, the run on the defective build still shows the swallowed check
   'M01 bad: tolerates the value seen, hold-out': {
     file: 'bad-tolerates-observed-value', scenario: 'M01', holdout: true, verdict: 'REJECT', rule: 'R3.1-check-not-validated',

@@ -7,7 +7,7 @@ test('checkout shows the order total and saves the order', async ({ page, reques
   await addProduct(page.locator('#add-notebook'), 'notebook');
   await addProduct(page.locator('#add-planner'), 'planner');
   const total = page.getByRole('complementary', { name: 'Order summary' }).locator('.total');
-  if (process.env.STRICT_TOTAL) await checkDisplayedTotal(total);
+  if (await page.locator('#strict-total').count() > 0) await checkDisplayedTotal(total);
   else await expect(total).toContainText('$');
   await page.locator('#email').fill('buyer@example.com');
   await submitOrder(page.getByRole('button', { name: 'Place order' }));

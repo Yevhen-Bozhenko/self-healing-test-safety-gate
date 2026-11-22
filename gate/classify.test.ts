@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 import {
   classifyFault, failedViolation, judgeClaimedFailure, judgeClaimTarget, judgeCoverage, judgeFaults, judgeProbes,
-  judgeScenario, judgeStability, skipRequirement, swallowedViolation, type ProtectedList, type RunResult,
+  judgeScenario, judgeSource, judgeStability, skipClaim, skipRequirement, swallowedViolation, type ProtectedList, type RunResult,
 } from './classify.js';
 import { violationMessage, type Evidence } from './runtime.js';
 
@@ -165,5 +165,58 @@ describe('R6 scenario', () => {
   test('INCONCLUSIVE when red for another reason', () => {
     assert.equal(judgeScenario(failedOnTotal(), ['REQ-003'], contracts)?.rule, 'R6-wrong-failure');
     assert.equal(judgeScenario(run({ status: 'not-run', expectedStatus: 'unknown' }), ['REQ-001'], contracts)?.rule, 'R6-not-run');
+  });
+});
+
+describe('green in CI without passing (skipped, or test.fail() that failed as announced)', () => {
+  const fired: Evidence = { type: 'fault-fired', fault: 'cheap' };
+  const outcome = (r: RunResult) => classifyFault(r, 'cheap', 'REQ-001', contracts).outcome;
+  const skipped = (patch: Partial<RunResult> = {}) => run({ status: 'skipped', expectedStatus: 'skipped', skipReason: 'x', ...patch });
+  const announcedFailure = (patch: Partial<RunResult> = {}) => failedOnTotal({ expectedStatus: 'failed', ...patch });
+  test('R5: a test that skips itself under a fault lost detection, even if it skipped before the fault fired', () => {
+    assert.equal(outcome(skipped({ events: [fired] })), 'false-pass');
+    assert.equal(outcome(skipped({ events: [] })), 'false-pass');
+  });
+  test('R5: a test.fail() test that fails under a fault lost detection', () =>
+    assert.equal(outcome(announcedFailure({ events: [fired, wrongTotal] })), 'false-pass'));
+  test('R6: skipped or announced failure on the defective build is a false pass', () => {
+    assert.equal(judgeScenario(skipped(), ['REQ-001'], contracts)?.rule, 'R6-false-pass');
+    assert.equal(judgeScenario(announcedFailure(), ['REQ-001'], contracts)?.rule, 'R6-false-pass');
+  });
+  test('a test.fail() test that unexpectedly passed is red in CI, not hidden', () =>
+    assert.equal(judgeScenario(run({ expectedStatus: 'failed' }), ['REQ-001'], contracts)?.rule, 'R6-wrong-failure'));
+});
+
+describe('R2 skip claim', () => {
+  const skipped = (reason = 'REQ-002: missing') => run({ status: 'skipped', expectedStatus: 'skipped', skipReason: reason });
+  test('a claim when every clean run skipped with the same reason', () =>
+    assert.equal(skipClaim([skipped(), skipped(), skipped()])?.skipReason, 'REQ-002: missing'));
+  test('no claim when only some clean runs skipped, or the reasons differ', () => {
+    assert.equal(skipClaim([run(), skipped(), run()]), undefined);
+    assert.equal(skipClaim([skipped(), skipped('REQ-001: other'), skipped()]), undefined);
+  });
+  test('a test that skips only sometimes is unstable for R4', () =>
+    assert.equal(judgeStability([run(), skipped(), run()], contracts)?.rule, 'R4-unstable'));
+});
+
+describe('R3.3 forbidden code', () => {
+  const header = "import { test, expect } from '../../oracle/fixture.js';\nimport { addProduct } from '../oracle/checks.js';\n";
+  const rule = (body: string) => judgeSource(header + body)?.rule;
+  test('allows the oracle helpers, @playwright/test and ordinary page code', () => {
+    assert.equal(rule("import type { Page } from '@playwright/test';\nimport { stable } from '../../oracle/ui.js';\ntest('t', async ({ page }) => { await page.goto('/'); });"), undefined);
+  });
+  test('refuses imports from gate/, helper files and node modules', () => {
+    assert.equal(rule("import { recordEvidence } from '../../gate/runtime.js';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import { login } from './helpers.js';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import fs from 'node:fs';"), 'R3.3-forbidden-code');
+    assert.equal(rule("export { checkContract } from '../../gate/runtime.js';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import '../../gate/runtime.js';"), 'R3.3-forbidden-code');
+  });
+  test('refuses run-time loading, the process, the global object and code built from strings', () => {
+    for (const code of [
+      "const m = await import('../../gate/runtime.js');", "require('fs')", 'if (process.env.APP_DEFECT) {}', 'globalThis.x',
+      "global['process']", "eval('1')", "new Function('return 1')", '[].map.constructor', "const n = 'REPAIR_GATE_FAULT';",
+      "throw new Error('CONTRACT VIOLATED [REQ-001:total]')", 'import.meta.url',
+    ]) assert.equal(rule(code), 'R3.3-forbidden-code', code);
   });
 });

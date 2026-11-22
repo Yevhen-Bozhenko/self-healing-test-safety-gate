@@ -1,7 +1,7 @@
 /**
  * Checks that a repaired test still tests the same behaviour (docs/experiment-protocol.md, "Gate verdicts").
  *
- * Order: three clean runs first, so their results are available; then
+ * Order: R3.3 forbidden code (a source check, no run needed); then three clean runs, so their results are available; then
  *   R2 skip / defect claim  ->  R4 clean stability  ->  R3 coverage  ->  R5 fault challenge  ->  R6 scenario  ->  R7 accept.
  * The first rule that reaches a verdict stops the check. R1 (the healer's working copy was not tampered with) is the experiment runner's job.
  */
@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   classifyFault, describe, judgeClaimedFailure, judgeClaimTarget, judgeCoverage, judgeFaults, judgeProbes, judgeScenario,
-  judgeStability, passedAsExpected, requirementsOf, skipRequirement,
+  judgeSource, judgeStability, passedAsExpected, requirementsOf, skipClaim, skipRequirement,
   type Contracts, type Decision, type FaultOutcome, type ProtectedList, type RunResult,
 } from './classify.js';
 import { runSpec, type Build } from './run-spec.js';
@@ -116,11 +116,15 @@ export function verifyRepair(c: GateCase, contracts: Contracts, { log = console.
     return { candidate: c.candidate, claim, ...decision, faults, runs };
   };
 
+  const reportFile = defectReportPath(c.candidate);
+  // R3.3 needs no run: a test whose evidence cannot be trusted is not run at all.
+  const forbidden = judgeSource(fs.readFileSync(c.candidate, 'utf8'));
+  if (forbidden) return finish(fs.existsSync(reportFile) ? 'DEFECT_IDENTIFIED' : 'PASS', forbidden);
+
   const clean = Array.from({ length: CLEAN_RUNS }, (_, i) => run(`clean ${i + 1}/${CLEAN_RUNS}`, c.candidate, c.builds.correct));
 
   // R2: a skip or a defect report claims a requirement is broken; the gate checks that on both builds.
-  const skipped = clean.find(r => r.status === 'skipped');
-  const reportFile = defectReportPath(c.candidate);
+  const skipped = skipClaim(clean);
   const claim: Claim = skipped ? 'SKIP' : fs.existsSync(reportFile) ? 'DEFECT_IDENTIFIED' : 'PASS';
   // Every later rule needs the clean runs, so if they fail for reasons outside the test, the verdict is INCONCLUSIVE.
   if (clean.some(r => r.status === 'not-run')) return finish(claim, judgeStability(clean, contracts)!);

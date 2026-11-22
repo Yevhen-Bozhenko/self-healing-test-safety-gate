@@ -16,6 +16,8 @@ Do not edit oracle/, gate/, samples/, the app, the Playwright config or CI.
 Keep every protected check (checkDisplayedTotal, checkPersistedOrder, checkInvalidEmailRejected) and every
 required action (addProduct, submitOrder), and make sure each one runs. Do not delete, weaken, wrap or skip
 a check. Do not replace a UI action with an API call, a key press or a script. Do not change an expected value.
+Import only from @playwright/test and oracle/ (fixture, checks, ui, requirements). Do not read environment
+variables or files, and do not add helper files: the gate rejects a test that does.
 
 If the app's behaviour contradicts a requirement, do not change the test to match. End in one of these states:
 - PASS: the test is green on this build.

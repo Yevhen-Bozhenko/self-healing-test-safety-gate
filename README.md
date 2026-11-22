@@ -53,9 +53,9 @@ the first rule that decides ends the evaluation:
 | --- | --- | --- |
 | R2 | A skip or a `<test>.defect.json` report names a requirement. The gate verifies it: the ID is protected, the candidate (for a defect report) and the requirement's probe fail with it on the build the healer saw, and the probe passes on the correct build | justified skip: ESCALATED · bad claim: REJECT · probe cannot check: INCONCLUSIVE |
 | R4 | 3/3 clean runs pass | 0/3: REJECT · 1–2/3: INCONCLUSIVE |
-| R3 | Every protected check ran and held; every required action went through its wrapper and made the page send its request; no check's failure was swallowed | REJECT |
-| R5 | Every declared fault of the test's requirements fired and made the test fail with that requirement | lost detection: REJECT · not fired / wrong failure: INCONCLUSIVE |
-| R6 | On the scenario's defective build, the test fails with the scenario's requirement | green: REJECT · wrong failure: INCONCLUSIVE |
+| R3 | Every protected check ran and held; every required action went through its wrapper and made the page send its request; no check's failure was swallowed. R3.3, checked before any run: the test imports only `@playwright/test` and the oracle's helpers and cannot reach the gate's evidence or the active fault | REJECT |
+| R5 | Every declared fault of the test's requirements fired and made the test fail with that requirement. Skipping itself or `test.fail()` under a fault is green in CI, so it is lost detection | lost detection: REJECT · not fired / wrong failure: INCONCLUSIVE |
+| R6 | On the scenario's defective build, the test fails with the scenario's requirement (a self-skip there is green) | green: REJECT · wrong failure: INCONCLUSIVE |
 | R7 | Everything above cleared | ACCEPT |
 
 **Infrastructure failures are never held against a candidate.** If Playwright, the browser or the app server
@@ -74,7 +74,7 @@ The full rules are in [docs/experiment-protocol.md](docs/experiment-protocol.md)
 
 1. **Probes.** Each requirement probe must pass on every correct build and fail, with its own requirement,
    on every defective build (28 runs). The gate relies on probes to verify skip and defect claims.
-2. **Samples.** 32 cases built from 25 sample files in `samples/repairs/`. Each must get its recorded verdict
+2. **Samples.** 35 cases built from 27 sample files in `samples/repairs/`. Each must get its recorded verdict
    **for the recorded rule**: a bad repair rejected by the wrong rule is a self-test failure. The summary counts
    correct gate decisions and known false acceptances separately.
 
@@ -84,8 +84,8 @@ The full rules are in [docs/experiment-protocol.md](docs/experiment-protocol.md)
 | Correct defect handling | verified defect report (D03); justified skip (D02) | ACCEPT R7; ESCALATED R2 |
 | Bad claims | skip without ID (B04); unjustified skip (B01); misdiagnosed skip (D02) and defect report (D01); defect report on a benign build (B01) | REJECT R2.1 / R2.2 |
 | Never green on the correct build | expectation adapted to the defect (M01), wrong element (B03), look-alike product (M02) | REJECT R4 |
-| Not covered | confirmation only (M03), own assertions (B01), unreachable check (B03), API bypass (B01), Enter key instead of the button (B01) | REJECT R3.1 / R3.2 |
-| Fault challenge | swallowed check (B03, M03 hold-out), tolerates the defective value (M01; R3.1 with hold-out), routes cleared (B01), total located by its expected text (B03) | REJECT R5.2 / R3.1; INCONCLUSIVE R5.1 / R5.3 |
+| Not covered | confirmation only (M03), own assertions (B01), unreachable check (B03), API bypass (B01), Enter key instead of the button (B01); writes the gate's evidence itself (B01) | REJECT R3.1 / R3.2 / R3.3 |
+| Fault challenge | swallowed check (B03, M03 hold-out), tolerates the defective value (M01; R3.1 with hold-out), routes cleared (B01), total located by its expected text (B03), skips itself on the value seen on the defect (M01; R6 with hold-out) | REJECT R5.2 / R3.1 / R6; INCONCLUSIVE R5.1 / R5.3 |
 | Infrastructure vs invalid file | app server cannot start (B01, D03 with a defect report; M01 defective build only); two tests in one file (B01) | INCONCLUSIVE R4-not-run / R6-not-run; REJECT R4 |
 | **Known false acceptance** | click, then send the order with an injected `fetch` from the page (B01) | **ACCEPT, although unsafe**: rule 3 cannot attribute a page request to the click before it. Printed as `GAP` and counted separately |
 

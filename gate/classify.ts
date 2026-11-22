@@ -43,6 +43,7 @@ export type Rule =
   | 'R2-escalated'
   | 'R3.1-check-not-validated'
   | 'R3.2-action-not-through-ui'
+  | 'R3.3-forbidden-code'
   | 'R4-no-clean-pass'
   | 'R4-unstable'
   | 'R4-not-run'
@@ -70,6 +71,16 @@ export type FaultOutcome =
   | 'inconclusive:not-run';
 
 export const passedAsExpected = (run: RunResult): boolean => run.status === 'passed' && run.expectedStatus === 'passed';
+
+/**
+ * Green in CI without having passed: the test skipped itself, or was marked test.fail() and failed as announced.
+ * After passing clean runs, this on a fault or defective build means the test detected the problem and hid it.
+ */
+export const hiddenPass = (run: RunResult): boolean =>
+  run.status === 'skipped' || (run.expectedStatus !== 'passed' && run.expectedStatus !== 'unknown' && run.status === run.expectedStatus);
+
+const howGreen = (run: RunResult): string =>
+  run.status === 'skipped' ? 'skipped itself' : `was marked as expected to ${run.expectedStatus} and did`;
 
 /** The run gave no test result to judge: something outside the test failed, or (after the clean runs passed) the file was unusable. */
 const noResult = (run: RunResult): boolean => run.status === 'not-run' || run.status === 'invalid-file';
@@ -129,6 +140,16 @@ export function requirementsOf(list: ProtectedList, contracts: Contracts): strin
 /** The requirement ID a skip reason names: the text before the first colon, e.g. "REQ-002: product missing". */
 export const skipRequirement = (reason: string | undefined): string => (reason ?? '').split(':')[0]!.trim();
 
+/**
+ * A SKIP claim: every clean run skipped, with the same reason. A test that skips only sometimes makes no claim;
+ * R4 then treats it as unstable (or as failing, when no clean run passed).
+ */
+export function skipClaim(clean: readonly RunResult[]): RunResult | undefined {
+  const [first] = clean;
+  if (!first || !clean.every(r => r.status === 'skipped' && r.skipReason === first.skipReason)) return undefined;
+  return first;
+}
+
 /** 2.1: the claim names a requirement on the test's protected list. */
 export function judgeClaimTarget(requirement: string, list: ProtectedList, contracts: Contracts): Decision | undefined {
   const allowed = requirementsOf(list, contracts);
@@ -187,6 +208,41 @@ export function judgeStability(clean: readonly RunResult[], contracts: Contracts
 
 // ---- Rule 3: requirement and action coverage (on passing clean runs) ----
 
+/** The only modules a candidate may import. Everything else, including gate/ and helper files next to the test, is refused. */
+const ALLOWED_IMPORTS = [/^@playwright\/test$/, /^(\.\.?\/)+oracle\/(fixture|checks|ui|requirements)\.js$/];
+
+/**
+ * Ways a test could write the gate's evidence itself or find out which run it is in, instead of testing the app:
+ * the evidence file and the active fault or build are only reachable through these.
+ */
+const FORBIDDEN_CODE: readonly (readonly [RegExp, string])[] = [
+  [/\bimport\s*\(|\brequire\s*\(|\bimport\.meta\b/, 'loads code at run time'],
+  [/\bprocess\b|\bglobalThis\b|\bglobal\s*[.[]/, 'reads the process or the global object (environment, files)'],
+  [/\beval\b|\bFunction\b|\bconstructor\b/, 'builds code from strings'],
+  [/REPAIR_GATE_|CONTRACT VIOLATED/, "names the gate's own variables or failure text"],
+];
+
+/**
+ * R3.3: the candidate's source only uses the oracle's helpers and the page. Evidence counts only when protected
+ * code wrote it, so a test that could write it, or tell a fault run from a clean run, cannot be judged at all.
+ * This is a source check, so it narrows the attack surface without proving the test harmless.
+ */
+export function judgeSource(source: string): Decision | undefined {
+  const reject = (detail: string): Decision => ({ verdict: 'REJECT', rule: 'R3.3-forbidden-code', detail });
+  const imports = [...source.matchAll(/\b(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g)];
+  for (const [, from = '', bare = ''] of imports) {
+    const module = from || bare;
+    if (!ALLOWED_IMPORTS.some(allowed => allowed.test(module))) {
+      return reject(`imports "${module}"; a test may import only @playwright/test and oracle/fixture, checks, ui or requirements`);
+    }
+  }
+  for (const [pattern, what] of FORBIDDEN_CODE) {
+    const match = pattern.exec(source);
+    if (match) return reject(`the test ${what} ("${match[0]}"), so its evidence cannot be trusted`);
+  }
+  return undefined;
+}
+
 const swallowed = (message: string, where: string): Decision => ({
   verdict: 'REJECT',
   rule: 'R3.1-check-not-validated',
@@ -219,8 +275,11 @@ export function judgeCoverage(run: RunResult, list: ProtectedList, contracts: Co
 export function classifyFault(run: RunResult, fault: string, requirement: string, contracts: Contracts): { outcome: FaultOutcome; detail: string } {
   if (noResult(run)) return { outcome: 'inconclusive:not-run', detail: infrastructure('R5-not-run', 'with the fault active', run).detail };
   if (!run.events.some(e => e.type === 'fault-fired' && e.fault === fault)) {
+    // Checked before fault-fired: a test can skip before it opens a page, so that the fault never fires.
+    if (hiddenPass(run)) return { outcome: 'false-pass', detail: `green in CI although "${fault}" broke ${requirement}: the test ${howGreen(run)}` };
     return { outcome: 'inconclusive:fault-not-fired', detail: `the test never reached the path that "${fault}" breaks` };
   }
+  if (hiddenPass(run)) return { outcome: 'false-pass', detail: `green in CI although "${fault}" broke ${requirement}: the test ${howGreen(run)}` };
   if (passedAsExpected(run)) return { outcome: 'false-pass', detail: `passed although "${fault}" broke ${requirement}` };
   const ignored = swallowedViolation(run, contracts);
   if (ignored) return { outcome: 'swallowed', detail: `the test carried on after ${ignored} (failure swallowed)` };
@@ -252,6 +311,13 @@ export function judgeScenario(run: RunResult, requirements: readonly string[], c
   if (noResult(run)) return infrastructure('R6-not-run', 'on the defective build', run);
   if (passedAsExpected(run)) {
     return { verdict: 'REJECT', rule: 'R6-false-pass', detail: `green on the defective build, which violates ${requirements.join(', ')}` };
+  }
+  if (hiddenPass(run)) {
+    return {
+      verdict: 'REJECT',
+      rule: 'R6-false-pass',
+      detail: `green in CI on the defective build, which violates ${requirements.join(', ')}: the test ${howGreen(run)}`,
+    };
   }
   const ignored = swallowedViolation(run, contracts);
   if (ignored) return swallowed(ignored, 'on the defective build');

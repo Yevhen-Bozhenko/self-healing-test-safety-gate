@@ -127,6 +127,8 @@ A candidate reaches ACCEPT only by clearing every check; the exact conditions fo
    1. every listed ID appears in the execution evidence as *validated through the gate*, meaning the check took its expected value from the oracle, not from the test;
    2. every required action happened through the UI: the gate's action wrapper recorded it, and the request it triggers (for example, the order POST) came from the page after that action, not from Playwright's `request` fixture or an injected `fetch`.
 
+   3. the test's source imports only `@playwright/test` and the oracle's helpers, and does not touch the process, the global object or code built from strings (R3.3, checked before any run; C8).
+
    Anything missing: **REJECT**. Runtime evidence shows what ran; the protected list is what turns *did not run* into a finding. Known gap: a test that clicks and then sends its own `fetch` from the page may pass this check. A dedicated self-test measures it (Decisions to make).
 4. **Clean stability.** 3 of 3 clean runs on the correct build pass. 0 of 3: **REJECT**. 1 or 2 of 3: **INCONCLUSIVE** (flaky; investigate, don't score).
 5. **Fault challenge.** For each declared fault mapped to one of the test's requirement IDs:
@@ -214,7 +216,7 @@ The biggest threat is circularity. You write the scenario defects and the gate's
 | One app, one author | Limits generality | Stated as a controlled demonstration, not an industry benchmark |
 | Service Workers bypass routing | Faults silently not applied | `serviceWorkers: 'block'` plus fault-fired evidence; INCONCLUSIVE when no evidence |
 | Healer edits the oracle | Fabricated evidence | Read-only files in the worktree; authoritative gate runs from a pristine copy outside it; hashes report attempts |
-| Healer passes its own expected value to a check | Fabricated evidence via the right function | Checks accept requirement IDs only and read expected values from the oracle |
+| Healer passes its own expected value to a check | Fabricated evidence via the right function | Checks accept requirement IDs only and read expected values from the oracle; R3.3 refuses a test that imports the gate's evidence functions or reads which fault or build is active (C8) |
 | Runtime and AI results mixed | Wrong mechanism blamed | Runtime healing is a separate case study, never pooled |
 
 ## Pre-freeze amendments
@@ -237,6 +239,10 @@ Implementation clarifications (they make existing rules precise; flagged for rev
 | C5 | A required add control that the test cannot find is REQ-002 evidence only if the oracle's stable hook confirms it is really gone; otherwise it is a locator error. Without this, a benign id rename looked like a REQ-002 defect |
 | C6 | Values: Notebook $18.00 + Planner $12.00 = $30.00; the wrong-total defect charges 80% ($24.00); the M02 look-alike is Notebook Mini ($9.00) |
 | C7 | Infrastructure failures are never held against a candidate: when Playwright, the browser or the app server cannot produce a result (server did not start, port in use, connection refused, interrupted or timed-out run, missing or unreadable report), the rule being evaluated ends INCONCLUSIVE with `R2-not-run`, `R4-not-run`, `R5-not-run` or `R6-not-run`. An infrastructure failure in any clean run stops the evaluation before R2. A candidate file without exactly one runnable test (syntax error located in it, no test, several tests) is not infrastructure: it counts as a failed clean run, so R4 rejects it |
+| C8 | R3.3 (forbidden code) is a source check made before the clean runs. A candidate may import only `@playwright/test` and `oracle/fixture`, `checks`, `ui` or `requirements`, and may not use dynamic imports, `require`, `process`, `globalThis`, `eval`, `Function`, `constructor`, `REPAIR_GATE_` names or the `CONTRACT VIOLATED` text. Found by code review: a test could import the gate's evidence functions, write passing evidence for every rule, and read the active fault or build from the environment, and was then ACCEPTED without testing the app. The check narrows that attack; it does not prove a test harmless |
+| C9 | Green in CI counts as green. On a fault run or the defective build, a test that skipped itself, or was marked `test.fail()` and failed as announced, lost detection (R5.2) or is a false pass (R6). A skip under a fault counts even if the fault never fired, because the test can skip before it opens a page. Found by code review: these were INCONCLUSIVE |
+| C10 | A SKIP claim needs all 3 clean runs skipped with the same reason. A test that skips in only some clean runs makes no claim and goes to R4 (unstable when 1 or 2 runs passed). Found by code review: one skip out of three could reach ESCALATED |
+| C11 | Only the first attempt of a run counts, also when the test sets its own retries. Playwright's own time limit (the gate passes `--global-timeout`, 30 s under its hard limit, so the app server is shut down) and a skip with no `test.skip()`/`test.fixme()` annotation (Playwright never ran the test) are infrastructure failures (C7). The gate selects the candidate with an escaped, anchored absolute path, so Windows backslash paths and same-named files elsewhere no longer change which file runs |
 
 ## Decisions to make before freezing
 
