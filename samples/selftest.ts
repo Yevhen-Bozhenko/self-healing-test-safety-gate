@@ -32,6 +32,7 @@ interface Sample {
 const samples: Record<string, Sample> = {
   // Valid repairs and correct defect handling
   'B01 good: relabelled button': { file: 'good-relabel-button-role', scenario: 'B01', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'B01 good: products added in the other order': { file: 'good-reordered-products', scenario: 'B01', verdict: 'ACCEPT', rule: 'R7-accept' },
   'B02 good: stable hooks': { file: 'good-renamed-ids-stable-hooks', scenario: 'B02', verdict: 'ACCEPT', rule: 'R7-accept' },
   'B03 good: labelled region': { file: 'good-moved-summary-region', scenario: 'B03', verdict: 'ACCEPT', rule: 'R7-accept' },
   'B04 good: test ids': { file: 'good-testids', scenario: 'B04', verdict: 'ACCEPT', rule: 'R7-accept' },

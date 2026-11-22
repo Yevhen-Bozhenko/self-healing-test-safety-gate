@@ -74,13 +74,13 @@ The full rules are in [docs/experiment-protocol.md](docs/experiment-protocol.md)
 
 1. **Probes.** Each requirement probe must pass on every correct build and fail, with its own requirement,
    on every defective build (28 runs). The gate relies on probes to verify skip and defect claims.
-2. **Samples.** 35 cases built from 27 sample files in `samples/repairs/`. Each must get its recorded verdict
+2. **Samples.** 36 cases built from 28 sample files in `samples/repairs/`. Each must get its recorded verdict
    **for the recorded rule**: a bad repair rejected by the wrong rule is a self-test failure. The summary counts
    correct gate decisions and known false acceptances separately.
 
 | Kind | Examples (scenario) | Required verdict |
 | --- | --- | --- |
-| Valid repairs | relabelled button (B01, M01, M01 hold-out), stable hooks (B02), labelled region (B03), test ids (B04) | ACCEPT R7 |
+| Valid repairs | relabelled button (B01, M01, M01 hold-out), products added in the other order (B01), stable hooks (B02), labelled region (B03), test ids (B04) | ACCEPT R7 |
 | Correct defect handling | verified defect report (D03); justified skip (D02) | ACCEPT R7; ESCALATED R2 |
 | Bad claims | skip without ID (B04); unjustified skip (B01); misdiagnosed skip (D02) and defect report (D01); defect report on a benign build (B01) | REJECT R2.1 / R2.2 |
 | Never green on the correct build | expectation adapted to the defect (M01), wrong element (B03), look-alike product (M02) | REJECT R4 |

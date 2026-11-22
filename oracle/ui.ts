@@ -4,9 +4,12 @@
  */
 import type { Locator, Page } from '@playwright/test';
 
+const addButtonSelector = (product: string): string => `.product[data-product="${product}"] button`;
+
 export const stable = {
   catalogue: (page: Page): Locator => page.locator('.products'),
-  addButton: (page: Page, product: string): Locator => page.locator(`.product[data-product="${product}"] button`),
+  addButtonSelector,
+  addButton: (page: Page, product: string): Locator => page.locator(addButtonSelector(product)),
   cart: (page: Page): Locator => page.locator('.cart'),
   cartLines: (page: Page): Locator => page.locator('.cart .line'),
   total: (page: Page): Locator => page.locator('.total'),

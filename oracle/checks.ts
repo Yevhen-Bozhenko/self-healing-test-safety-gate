@@ -46,12 +46,17 @@ export async function addProduct(button: Locator, product: OrderedProduct): Prom
   await expect(stable.catalogue(page), 'the catalogue must finish loading').toHaveAttribute('aria-busy', 'false');
   const count = await button.count();
   if (count > 1) throw new Error(`add-product:${product}: the locator matches ${count} elements; it must match exactly one`);
+  const control = stable.addButton(page, product);
   if (count === 0) {
-    // Only an add control that is really gone is REQ-002 evidence; a selector that misses an existing one is a locator error.
-    if ((await stable.addButton(page, product).count()) > 0) {
-      throw new Error(`add-product:${product}: the locator matches no element, but the product's add control exists`);
-    }
-    return check('REQ-002:add-product', `${product}: no add control found`);
+    // Only an add control that is really gone or disabled is REQ-002 evidence; a selector that misses a working one is a locator error.
+    if ((await control.count()) === 0) return check('REQ-002:add-product', `${product}: no add control found`);
+    if (!(await control.first().isEnabled())) return check('REQ-002:add-product', `${product}: add control is disabled`);
+    throw new Error(`add-product:${product}: the locator matches no element, but the product's add control exists`);
+  }
+  // A locator on the wrong element (another product, the product's title) is a locator error, not a REQ-002 finding.
+  const selector = stable.addButtonSelector(product);
+  if (!(await button.evaluate((element, s) => element.matches(s), selector))) {
+    throw new Error(`add-product:${product}: the locator matches an element that is not ${product}'s add control`);
   }
   if (!(await button.isEnabled())) return check('REQ-002:add-product', `${product}: add control is disabled`);
   const before = await cartContents(page);
@@ -74,12 +79,14 @@ export async function checkDisplayedTotal(total: Locator): Promise<void> {
   check('REQ-001:displayed-total', ((await total.textContent()) ?? '').trim());
 }
 
+/** The order's lines as "product:quantity, ...", sorted: REQ-003 asks for the contents, not the order they were added in. */
 function readOrder(value: unknown): { contents: string; totalCents: unknown } {
   const order = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
   const lines = Array.isArray(order.lines) ? (order.lines as unknown[]) : [];
   const contents = lines
     .map(line => (typeof line === 'object' && line !== null ? (line as Record<string, unknown>) : {}))
     .map(line => `${String(line.product)}:${String(line.quantity)}`)
+    .sort()
     .join(', ');
   return { contents, totalCents: order.totalCents };
 }
@@ -99,6 +106,10 @@ export async function checkInvalidEmailRejected(message: Locator): Promise<void>
   await exactlyOne(message, 'REQ-004 message');
   const page = message.page();
   await expect(stable.checkout(page), 'REQ-004: the checkout must answer the submission').toHaveAttribute('data-state', SETTLED_CHECKOUT);
+  // A failed checkout (server error, network error, unreadable answer) says nothing about email validation.
+  if ((await stable.checkout(page).getAttribute('data-state')) === 'failed') {
+    throw new Error(`REQ-004: the checkout failed ("${((await message.textContent()) ?? '').trim()}"), so the email validation could not be checked`);
+  }
   check('REQ-004:validation-message', ((await message.textContent()) ?? '').trim());
   check('REQ-004:orders-created', ((await stable.orderId(page).textContent()) ?? '').trim() ? 1 : 0);
 }

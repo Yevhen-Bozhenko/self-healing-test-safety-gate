@@ -28,7 +28,8 @@ export const contracts = {
   'REQ-001:displayed-total': { requirement: 'REQ-001', expected: `$${(orderTotalCents / 100).toFixed(2)}` },
   'REQ-001:order-total': { requirement: 'REQ-001', expected: orderTotalCents },
   'REQ-002:add-product': { requirement: 'REQ-002', expected: 'added' },
-  'REQ-003:persisted-order': { requirement: 'REQ-003', expected: referenceOrder.map(l => `${l.product}:1`).join(', ') },
+  // Sorted like checkPersistedOrder's reading, so the order products were added in does not matter.
+  'REQ-003:persisted-order': { requirement: 'REQ-003', expected: referenceOrder.map(l => `${l.product}:1`).sort().join(', ') },
   'REQ-004:validation-message': { requirement: 'REQ-004', expected: 'Enter a valid email address.' },
   'REQ-004:orders-created': { requirement: 'REQ-004', expected: 0 },
 } as const satisfies Record<string, { requirement: RequirementId; expected: string | number }>;
