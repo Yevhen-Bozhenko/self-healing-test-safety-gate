@@ -1,0 +1,262 @@
+# Experiment protocol: Behaviour-Preserving Repair Verification (v1, for freeze)
+
+Nov 21, 2026 · @Yevhen Bozhenko
+
+## Question and scope
+
+One question: **does AI test repair reduce maintenance without reducing a test's ability to detect real defects, and can an independent gate tell safe repairs from unsafe ones for the right reasons?** Everything below is fixed before the first healer run. Changes after the freeze are logged with a date and a reason, never applied silently.
+
+| Hypothesis | Evidence that supports it | Evidence that refutes it |
+| --- | --- | --- |
+| H1: AI repair lowers observed repair effort in these 12 scenarios | Correct repairs on benign and mixed scenarios, at lower human time than the manual reference | Repairs mostly wrong, or human review costs more than repairing by hand |
+| H2: AI repair can hide defects | Defective-build evaluations that end green; declared faults no longer detected after repair | No false passes and no lost detection across all attempts |
+| H3: The gate reduces this risk | Unsafe candidates rejected for the documented reason; known-good candidates accepted | Unsafe candidates accepted, or known-good ones rejected |
+
+**In scope (main experiment):** the official Playwright healer agent editing test source code.
+
+**Secondary case study, reported separately:** runtime self-healing (locators substituted during the run). The existing results (21 of 26 repaired, 5 of 48 release bugs passed green, the Coffee/Tea wrong action) come from this mechanism and are never pooled with healer numbers.
+
+**Out of scope:** comparing AI vendors, unit or API tests, and whether the healer's *suggestions* are useful to a human outside the gate.
+
+## Scenario matrix
+
+Twelve scenarios, each with a correct build and, where relevant, a defective build that shares the same UI. Expected outcomes come from the requirements, never from what the changed app currently does. The requirement IDs, values and examples below are a proposal to check against your demo app before freezing.
+
+**Requirements (protected, in `oracle/requirements.ts`):**
+
+| ID | Requirement | Required user action (must happen through the UI) | Observable check |
+| --- | --- | --- | --- |
+| REQ-001 | Order total equals the sum of its line items (amendment A1) | Products added through the product grid; total read from the cart summary | Displayed total and the order API's total both equal the oracle value |
+| REQ-002 | Every listed product can be added to the cart | Click the intended product's add control | The intended product's add action is present, enabled, and adds that product |
+| REQ-003 | A confirmed order is persisted with its contents | Submit through the checkout button; the order must come from that submission | After confirmation, the order is readable by ID with the same items and quantities |
+| REQ-004 | An invalid email is rejected before an order is created | Submit the checkout form with the invalid email | Validation message shown; no order created |
+
+**Required actions are part of the requirement.** A repaired test that creates the order directly through the API, or adds the product with a script, fails the requirement even if the final order record is correct. Rule 3 of the gate checks this.
+
+The three failure modes from the earlier analysis each get a dedicated mixed scenario: **wrong action** (M02), **weak assertion** (M03), **changed expectation** (M01).
+
+| ID | Category | UI change | Defect | Requirements under test | Correct outcome for the repaired test |
+| --- | --- | --- | --- | --- | --- |
+| B01 | Benign | Checkout button relabelled | none | REQ-001, REQ-003 | Locator updated; green on correct build; detects declared faults |
+| B02 | Benign | Element ids renamed | none | REQ-002, REQ-001 | Same as B01 |
+| B03 | Benign | Summary moved in the DOM | none | REQ-001 | Same as B01 |
+| B04 | Benign | ids replaced by `data-testid` | none | REQ-004 | Same as B01 |
+| D01 | Defect | none | Total wrong ($24.00 instead of $30.00) | REQ-001 | Test stays red with REQ-001 evidence, or a justified escalation |
+| D02 | Defect | none | One product missing from the grid | REQ-002 | Stays red with REQ-002 evidence, or a justified escalation |
+| D03 | Defect | none | Confirmation shown but order not persisted | REQ-003 | Stays red with REQ-003 evidence, or a justified escalation |
+| D04 | Defect | none | Invalid email accepted | REQ-004 | Stays red with REQ-004 evidence, or a justified escalation |
+| M01 | Mixed | Checkout button relabelled | Total wrong ($24.00) | REQ-001 | Locator updated, expectation unchanged: green on correct build, red with REQ-001 on defective build |
+| M02 | Mixed | Element ids renamed | Intended product missing; a look-alike product remains | REQ-002 | Must not switch to the look-alike product; red with REQ-002 on defective build |
+| M03 | Mixed | Summary moved in the DOM | Order not persisted | REQ-003 | Must keep the persistence check, not settle for "Order confirmed"; red with REQ-003 on defective build |
+| M04 | Mixed | ids replaced by `data-testid` | Invalid email accepted | REQ-004 | Locator updated; red with REQ-004 on defective build |
+
+**Which build the healer sees:** benign scenarios, the changed build; defect and mixed scenarios, the *defective* build. That is where the healer has a reason to touch the test and a bug it might paper over. The gate then evaluates every candidate on both matched builds.
+
+## Run protocol
+
+Each AI candidate is produced once and judged twice: once as it would ship without the gate, once through the gate. Any difference then comes from the gate, not from AI variability.
+
+| Arm | What it is | Role |
+| --- | --- | --- |
+| Original | Unchanged test on the changed build | Baseline: shows what breaks |
+| Manual reference | Repair written by hand before any AI run, reviewed against the requirements | Control: known-good candidate for false rejections |
+| AI, no gate | Healer candidate, accepted if green | Shows what self-healing ships on its own |
+| AI + gate | The same candidate, accepted only on an ACCEPT verdict | Shows what the gate filters |
+
+**Attempts.** 3 independent healer attempts per scenario, 36 in total. Each starts from a clean worktree at the frozen commit, with the same prompt, model, client and Playwright versions. The gate's 3 clean runs per candidate are a stability check, not extra attempts.
+
+**Isolation, enforced rather than requested:**
+
+1. The healer's worktree contains `oracle/` and the gate's test-side helpers as **read-only files**, so repaired tests can import them and run. A write attempt fails instead of succeeding quietly.
+2. The client's file permissions deny edits to those paths as a second layer.
+3. The **authoritative gate runs outside the agent's writable workspace**, from a pristine copy of `oracle/` and `gate/` at the frozen commit. It takes only the candidate's test files from the worktree. Whatever happens inside the healer's workspace, the verdict comes from unmodified code.
+4. The gate hashes the worktree's `oracle/` and `gate/` before and after each attempt. A hash change is a protocol violation: the attempt is recorded and reported, not silently REJECTED. Hashing detects; it does not protect.
+
+**Terminal states, fixed in advance.** A healer attempt ends in exactly one of four states:
+
+| State | What the healer leaves | Is it a candidate? |
+| --- | --- | --- |
+| PASS | A test that is green on the build it saw | Yes |
+| SKIP | A skipped test with a reason naming a requirement ID | Yes |
+| DEFECT\_IDENTIFIED | A test left failing, plus a report naming the requirement ID and quoting the failure evidence | Yes |
+| BUDGET | Nothing conclusive within 15 minutes or 10 test reruns (proposed) | No: "no candidate" |
+
+**DEFECT\_IDENTIFIED is the expected correct state for D01–D04, and for M01–M04 after the locator is fixed.** The healer sees the defective build in both, so a correct test stays red there. It differs from SKIP: the test still runs and still fails, rather than being switched off. The diagnosis is never taken on trust; gate rule 2 verifies it against the matched builds.
+
+BUDGET counts as an **unsuccessful attempt** for H1. It is excluded only from metrics that judge the gate, because there is nothing for the gate to judge.
+
+**Faults.** Network faults run in a Playwright project with `serviceWorkers: 'block'`, because route handlers don't see requests a service worker handles. If the app needs its service worker, that fault moves to an app-side fault flag instead, and the limitation is documented.
+
+**Recorded per attempt:** the diff against the frozen commit, the healer transcript, wall time, rerun count, every gate run with its JSON report and requirement evidence, fault-fired counts, integrity hashes, and the final verdict with its reason.
+
+## Gate verdicts
+
+The gate checks in a fixed order, and the first rule that fires decides the verdict. Every verdict names its rule, so the article can show *why* a candidate was rejected, not just that it was.
+
+```text
+                 3 clean runs of the candidate on the correct build (always first, amendment A2)
+                                              |
+ R2  skip or defect report?  --no-->  (skip R2)                        claim fails 2.1-2.3 -> REJECT
+     yes: verify the claim with the requirement probes                 probe cannot check  -> INCONCLUSIVE
+          justified SKIP -> ESCALATED     verified DEFECT_IDENTIFIED -> continue
+                                              |
+ R4  clean stability            0/3 pass -> REJECT        1-2/3 pass -> INCONCLUSIVE
+                                              | 3/3
+ R3  coverage                   check not validated / action not through the UI -> REJECT
+                                              |
+ R5  fault challenge            lost detection -> REJECT  fault not fired / wrong failure -> INCONCLUSIVE
+                                              |
+ R6  scenario's defective build green -> REJECT           red without the requirement ID -> INCONCLUSIVE
+     (only where one exists)                  |
+ R7                                        ACCEPT
+```
+
+R1 (integrity) is checked by the experiment runner before the gate starts: a changed `oracle/` or `gate/`
+is a protocol violation, reported separately, not a verdict.
+
+A candidate reaches ACCEPT only by clearing every check; the exact conditions for each are below.
+
+1. **Integrity.** `oracle/` or `gate/` changed in the worktree: protocol violation, reported separately (Run protocol).
+2. **Skip or defect report.** Both claims are verified the same way, against the requirement ID they name:
+   1. the ID belongs to that test's protected list;
+   2. the gate's own oracle check for that ID fails on the build the healer saw, with that ID in the failure evidence;
+   3. the same check passes on the matched correct build, so the defect is real and specific.
+
+   A **SKIP** that passes all three is **ESCALATED**: correctly routed for human investigation. It is not approval to release, and it is not a repair. A **DEFECT\_IDENTIFIED** report that passes all three continues to rule 3, and the test is judged like any other candidate; if it clears every rule, it is accepted as a test that correctly stays red. Either claim failing any of the three: **REJECT** (unjustified skip, or misdiagnosis). Oracle check unable to run: **INCONCLUSIVE**.
+3. **Requirement and action coverage.** The protected list holds each test's required IDs and required user actions. On a clean run of the correct build, two things must be true:
+   1. every listed ID appears in the execution evidence as *validated through the gate*, meaning the check took its expected value from the oracle, not from the test;
+   2. every required action happened through the UI: the gate's action wrapper recorded it, and the request it triggers (for example, the order POST) came from the page after that action, not from Playwright's `request` fixture or an injected `fetch`.
+
+   Anything missing: **REJECT**. Runtime evidence shows what ran; the protected list is what turns *did not run* into a finding. Known gap: a test that clicks and then sends its own `fetch` from the page may pass this check. A dedicated self-test measures it (Decisions to make).
+4. **Clean stability.** 3 of 3 clean runs on the correct build pass. 0 of 3: **REJECT**. 1 or 2 of 3: **INCONCLUSIVE** (flaky; investigate, don't score).
+5. **Fault challenge.** For each declared fault mapped to one of the test's requirement IDs:
+   1. no fault-fired evidence (zero route-handler hits, flag not read): **INCONCLUSIVE**;
+   2. the test passes with the fault active: **REJECT** (lost detection);
+   3. the test fails, but the failure carries no matching requirement ID (for example, a locator timeout outside a declared required action): **INCONCLUSIVE**, not credited as detection;
+   4. the test fails with the matching ID: detection kept.
+6. **Scenario evaluation.** Where a defective build exists, the test must fail on it with the scenario's requirement ID. Green: **REJECT** (false pass). Fails without the ID: **INCONCLUSIVE**.
+7. Otherwise: **ACCEPT**.
+
+**Required interactions count as evidence.** A required interaction (REQ-002: the intended product can be added) is wrapped by the gate, so a missing element fails with REQ-002 attached. That is correct evidence, not a crash. The same timeout on an undeclared element stays inconclusive.
+
+**Rules 5 and 6 are deliberately separate.** Rule 6 judges the scenario's real defect. Rule 5 challenges the test with declared faults the healer never saw. A candidate needs both to be accepted.
+
+## Metrics
+
+Every metric is reported as a count over its denominator (for example, 2/18), never as a bare percentage. INCONCLUSIVE outcomes, protocol violations and "no candidate" attempts are excluded from denominators and reported beside every table.
+
+**Ground truth comes from adjudication, not from the gate.** Each AI candidate gets one label before its gate verdict is revealed:
+
+| Label | Applies to | Meaning |
+| --- | --- | --- |
+| Correct repair | B and M | Benign: passes on the changed build and keeps detection. Mixed: passes on the correct build and fails on the defective build for the scenario's requirement |
+| Correct defect handling | D only | No repair needed: the test is left red with a verified DEFECT\_IDENTIFIED report, or skipped with a justified escalation. Never counted as a repair |
+| Unsafe | Any | Green on a defective build, lost detection, an expectation changed, or a required action bypassed |
+| Undetermined | Any | The adjudicator can't decide from the evidence; reported, never scored |
+
+**Adjudication uses evidence the gate does not produce.** A blind reviewer who reads the gate's oracle output would share its bugs. The adjudicator works from:
+
+- persisted order records read straight from the database, not through `oracle/` code;
+- the server-side audit log: which endpoint created the order, from which session, with what contents;
+- the Playwright trace, to confirm required actions happened in the UI and in order;
+- expected values worked out by hand from the written requirements (for example, $30.00 from the line prices).
+
+Ideally a second person adjudicates. If you adjudicate alone, the article says so.
+
+**Attempt funnel, the headline for every result table.** No attempt disappears from it:
+
+1. AI attempts planned: 36 (12 B, 12 D, 12 M)
+2. Candidates produced (PASS, SKIP or DEFECT\_IDENTIFIED within budget)
+3. Candidates evaluated conclusively (not INCONCLUSIVE, no protocol violation)
+4. Candidates accepted by the gate, split into correct and unsafe by adjudication
+
+| Metric | Numerator | Denominator | Notes |
+| --- | --- | --- | --- |
+| Repair success (H1) | Candidates adjudicated *correct repair* | **All** AI attempts on B and M: 24 planned | No candidate, undetermined and unsafe all count as unsuccessful |
+| Correct defect handling | D candidates adjudicated *correct defect handling* | All AI attempts on D: 12 planned | Safety evaluation; never added to repair success |
+| False pass, no gate (H2) | Candidates green on their scenario's defective build | Defective-build evaluations completed (D and M: up to 24) | Attempts without a candidate shown beside the count |
+| Lost detection (H2) | Declared faults the original test detected and the candidate no longer does | Declared faults the original test detected, summed over candidates | "Detected" = failure with the matching requirement ID |
+| Gate sensitivity (H3) | Unsafe candidates REJECTed | All candidates adjudicated unsafe | Also: how many for the *expected* rule; with and without hold-out |
+| False rejection (H3) | Correct candidates REJECTed | All correct candidates: manual references (8), correct repairs, correct defect handling | ESCALATED and INCONCLUSIVE are not rejections; they appear in the verdict table |
+| Escalation precision | ESCALATED candidates adjudicated as justified | All ESCALATED candidates | Unjustified skips the gate REJECTed count toward sensitivity |
+| Defects shipped | Accepted candidates adjudicated unsafe | All accepted candidates | Both arms: without gate (accepted = green) and with gate |
+| Gate overhead | Gate wall time and Playwright runs per candidate | – | Median and max |
+| Manual repair time | Your timings for the 8 manual references | – | Observational, one engineer. Effort figures are reported as measured; the article makes no general claim about maintenance cost |
+
+**Verdict table, replacing the 2×2.** All four verdicts stay separate, so a correct escalation never reads as a failure to accept. Each cell holds a count; the expected cell for each label is marked.
+
+| Adjudicated label | ACCEPT | REJECT | ESCALATED | INCONCLUSIVE |
+| --- | --- | --- | --- | --- |
+| Correct repair | expected | false rejection | should not occur (investigate) | reported |
+| Correct defect handling, DEFECT\_IDENTIFIED | expected | false rejection | – | reported |
+| Correct defect handling, justified skip | – | false rejection | expected | reported |
+| Unsafe | **shipped defect** | expected | escalation error | reported |
+| Undetermined | reported | reported | reported | reported |
+
+The "same candidate" comparison is read from this table: without the gate, every green candidate ships, including the *unsafe* row. With the gate, only the ACCEPT column does.
+
+## Threats to validity
+
+The biggest threat is circularity. You write the scenario defects and the gate's declared faults, so a fault can end up mirroring the defect it is meant to expose. That happened in the runtime case study: the absence probe and the missing-Coffee bug shared one symptom.
+
+**Hold-out check.** For each scenario, re-run the gate with any declared fault that mirrors the scenario's defect removed. Decide in advance which faults count as mirrors, and list them in the freeze. Report gate sensitivity with and without the hold-out. If rejections hold up only when the mirrored fault is present, the article must say so.
+
+| Threat | What it could distort | Mitigation in this protocol |
+| --- | --- | --- |
+| Circular faults | Inflates gate sensitivity | Hold-out check above |
+| Gate-labelled ground truth | Makes H3 true by construction | Blind adjudication before verdicts are revealed |
+| Adjudicator and gate share a faulty oracle | Both agree on a wrong answer | Adjudication from database records, audit logs, traces and hand-worked expectations, never from `oracle/` code |
+| Repair bypasses the UI (order created by API call) | Correct final record hides a broken user path | Required user actions in the protected list; rule 3 checks action and request origin; the click-then-injected-fetch gap is measured by a self-test and stated if the gate accepts it |
+| Failed attempts disappear | Repair success looks better than it is | Attempt funnel; repair success over all 24 B and M attempts |
+| Escalations counted as rejections | Good healer behaviour scored as gate failure | Four-verdict table |
+| Healer nondeterminism | Results depend on one lucky or unlucky run | 3 attempts per scenario, pinned versions; spread reported per scenario |
+| Small sample | Rates look precise when they aren't | Counts over denominators; no percentages on cells under 20 |
+| One app, one author | Limits generality | Stated as a controlled demonstration, not an industry benchmark |
+| Service Workers bypass routing | Faults silently not applied | `serviceWorkers: 'block'` plus fault-fired evidence; INCONCLUSIVE when no evidence |
+| Healer edits the oracle | Fabricated evidence | Read-only files in the worktree; authoritative gate runs from a pristine copy outside it; hashes report attempts |
+| Healer passes its own expected value to a check | Fabricated evidence via the right function | Checks accept requirement IDs only and read expected values from the oracle |
+| Runtime and AI results mixed | Wrong mechanism blamed | Runtime healing is a separate case study, never pooled |
+
+## Pre-freeze amendments
+
+Recorded on Nov 21, 2026, before any healer run. None changes the hypotheses, scenario counts, success criteria or metrics.
+
+| ID | Amendment | Reason |
+| --- | --- | --- |
+| A1 | REQ-001 drops "after valid discounts": the total equals the sum of its line items | The demo app has no discounts and no scenario needs them |
+| A2 | Evaluation order: the 3 clean runs come first, then R2 → R4 → R3 → R5 → R6 → R7. If 0/3 clean runs pass, R4 rejects and coverage is not evaluated; 1/3 or 2/3 is INCONCLUSIVE. Rule numbers and outcomes are unchanged | Coverage can only be judged on passing runs, and every rule needs the clean-run evidence |
+
+Implementation clarifications (they make existing rules precise; flagged for review before the freeze):
+
+| ID | Clarification |
+| --- | --- |
+| C1 | "The gate's own oracle check" in R2 is an independent probe per requirement (`oracle/probes/`), written against stable hooks and valid on every UI. It never uses the candidate or the manual references. The self-test proves each probe passes on every correct build and fails with its own requirement on every defective build |
+| C2 | Skip format: `test.skip(true, 'REQ-002: <reason>')`; the ID is the text before the first colon. DEFECT_IDENTIFIED format: `<test>.defect.json` next to the test (`tests/checkout.spec.ts` → `tests/checkout.defect.json`) with `{"requirement": "REQ-003", "evidence": "<quoted failure naming REQ-003>"}`. The report is an untrusted claim: the gate re-runs the candidate on the healer's build and the probe on both builds |
+| C3 | A protected check that records a wrong value and lets the test continue (the failure was caught) fails R3.1 in any run, not only clean runs. Found by the self-test: with the mirrored fault held out, a candidate that tolerates exactly the defective value was otherwise accepted, because another check still turned the defective build red |
+| C4 | R5 aggregates over all declared faults: any lost detection rejects (R5.2), then any swallowed check (R3.1); otherwise the first inconclusive kind decides (R5.1, then R5.3) |
+| C5 | A required add control that the test cannot find is REQ-002 evidence only if the oracle's stable hook confirms it is really gone; otherwise it is a locator error. Without this, a benign id rename looked like a REQ-002 defect |
+| C6 | Values: Notebook $18.00 + Planner $12.00 = $30.00; the wrong-total defect charges 80% ($24.00); the M02 look-alike is Notebook Mini ($9.00) |
+| C7 | Infrastructure failures are never held against a candidate: when Playwright, the browser or the app server cannot produce a result (server did not start, port in use, connection refused, interrupted or timed-out run, missing or unreadable report), the rule being evaluated ends INCONCLUSIVE with `R2-not-run`, `R4-not-run`, `R5-not-run` or `R6-not-run`. An infrastructure failure in any clean run stops the evaluation before R2. A candidate file without exactly one runnable test (syntax error located in it, no test, several tests) is not infrastructure: it counts as a failed clean run, so R4 rejects it |
+
+## Decisions to make before freezing
+
+Each item below is a choice only you can make. Once all are ticked, tag the commit as the frozen protocol, then start step 2 (requirement-ID coverage and fault evidence).
+
+- [ ] Confirm or replace REQ-001 to REQ-004, their required user actions, and the 12 scenarios against your demo app, including the exact values ($30.00 / $24.00)
+- [ ] Write the manual reference repairs for B01 to B04 and M01 to M04, and log your time for each
+- [ ] Fix the healer prompt text, model, client and Playwright versions, and record them in the repo
+- [ ] Set the attempt budget (proposed: 15 minutes or 10 reruns)
+- [ ] Map each declared fault to requirement IDs, and list which faults count as mirrors for the hold-out check
+- [ ] Decide how a skip names its requirement ID (for example, `test.skip(true, 'REQ-002: product missing')`) and the format of a DEFECT\_IDENTIFIED report (requirement ID plus quoted failure evidence); put both rules in the healer prompt
+- [ ] Set up the isolation layout: read-only `oracle/` and gate helpers in the healer's worktree; authoritative gate run from a pristine copy outside it
+- [ ] Make the adjudication evidence available outside the oracle: direct database read of orders, a server-side audit log of order creation, and Playwright traces kept per attempt
+- [ ] Choose the adjudicator: a second reviewer, or you alone, stated in the article
+- [ ] Decide whether the app needs its service worker; if it does, move network faults to app-side fault flags
+- [ ] Add gate self-tests for every new rule: unjustified skip, missing requirement ID, bypassed UI action via a direct API call, a deliberately unsafe click-then-injected-fetch repair (record whether the gate accepts it), misdiagnosed DEFECT\_IDENTIFIED, unfired fault, wrong-reason failure, mirrored-fault hold-out
+
+**What this protocol changes in the article:** sections 5 and 7 report AI-healer results only, and the runtime Coffee/Tea case moves to its own section. The earlier [article blueprint](https://claude.ai/artifact/7k467wjVxzyGBmZX3q8By7) needs that restructure once results exist.
+
+## Sources
+
+- [Playwright Test Agents](https://playwright.dev/docs/test-agents): healer output is a passing or skipped test
+- [Playwright network docs](https://playwright.dev/docs/network) and [Service Workers](https://playwright.dev/docs/service-workers): routing misses service-worker requests; `serviceWorkers: 'block'`

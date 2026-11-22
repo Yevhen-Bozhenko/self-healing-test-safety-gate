@@ -1,0 +1,26 @@
+{
+  "name": "self-healing-test-safety-gate",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Verify that an AI-repaired Playwright test still catches the bugs it is supposed to catch.",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "typecheck": "tsc",
+    "test:unit": "node --import tsx --test \"gate/**/*.test.ts\" \"oracle/**/*.test.ts\"",
+    "selftest": "node --import tsx samples/selftest.ts",
+    "verify": "node --import tsx gate/cli.ts",
+    "demo": "node --import tsx demo-app/server.ts",
+    "adjudicate": "node --import tsx demo-app/adjudicate.ts",
+    "check": "npm run typecheck && npm run test:unit && npm run selftest"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^22.0.0",
+    "tsx": "^4.20.0",
+    "typescript": "^5.8.0"
+  }
+}

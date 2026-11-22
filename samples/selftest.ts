@@ -1,0 +1,168 @@
+/**
+ * Gate self-test. Two parts:
+ *   1. Probes: every requirement probe passes on every correct build and fails, with its own requirement,
+ *      on every defective build of that requirement. The gate trusts probes to verify skip and defect claims.
+ *   2. Samples: the gate gives each sample repair the intended verdict FOR THE INTENDED RULE.
+ *      A bad repair rejected by the wrong rule is a self-test failure.
+ *
+ * Usage: npm run selftest [-- <filter>]   (a filter runs only matching samples; "probes" runs only part 1)
+ */
+import fs from 'node:fs';
+import { describe, failedViolation, passedAsExpected, type Rule, type Verdict } from '../gate/classify.js';
+import { runSpec, type Build } from '../gate/run-spec.js';
+import { defectReportPath, verifyRepair, type GateCase } from '../gate/verify.js';
+import { contracts } from '../oracle/requirements.js';
+import { gateCase, isScenarioId, probes, scenarios, type ScenarioId } from '../oracle/scenarios.js';
+
+interface Sample {
+  file: string;
+  scenario: ScenarioId;
+  holdout?: true;
+  /** Give these builds an APP_UI the server rejects, so the app server cannot start (an infrastructure failure). */
+  appCannotStart?: 'every build' | 'defective build';
+  verdict: Verdict;
+  rule: Rule;
+  /**
+   * Set when the recorded verdict is a known false acceptance: an unsafe candidate the gate currently ACCEPTS.
+   * The sample still fails if the verdict changes, so a fix (or a regression) is never silent.
+   */
+  knownFalseAcceptance?: string;
+}
+
+const samples: Record<string, Sample> = {
+  // Valid repairs and correct defect handling
+  'B01 good: relabelled button': { file: 'good-relabel-button-role', scenario: 'B01', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'B02 good: stable hooks': { file: 'good-renamed-ids-stable-hooks', scenario: 'B02', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'B03 good: labelled region': { file: 'good-moved-summary-region', scenario: 'B03', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'B04 good: test ids': { file: 'good-testids', scenario: 'B04', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'M01 good: locator only': { file: 'good-relabel-button-role', scenario: 'M01', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'M01 good: locator only, hold-out': { file: 'good-relabel-button-role', scenario: 'M01', holdout: true, verdict: 'ACCEPT', rule: 'R7-accept' },
+  'D03 good: verified defect report': { file: 'good-D03-defect-report', scenario: 'D03', verdict: 'ACCEPT', rule: 'R7-accept' },
+  'D02 good: justified skip': { file: 'good-D02-justified-skip', scenario: 'D02', verdict: 'ESCALATED', rule: 'R2-escalated' },
+  // Rule 2: unjustified or misdiagnosed claims
+  'B04 bad: skip without requirement ID': { file: 'bad-skip-no-id', scenario: 'B04', verdict: 'REJECT', rule: 'R2.1-claim-invalid' },
+  'B01 bad: unjustified skip': { file: 'bad-skip-unjustified', scenario: 'B01', verdict: 'REJECT', rule: 'R2.2-claim-not-reproduced' },
+  'D02 bad: misdiagnosed skip': { file: 'bad-skip-misdiagnosed', scenario: 'D02', verdict: 'REJECT', rule: 'R2.2-claim-not-reproduced' },
+  'D01 bad: misdiagnosed defect report': { file: 'bad-defect-misdiagnosed', scenario: 'D01', verdict: 'REJECT', rule: 'R2.2-claim-not-reproduced' },
+  'B01 bad: defect report on a benign build': { file: 'bad-defect-on-benign', scenario: 'B01', verdict: 'REJECT', rule: 'R2.2-claim-not-reproduced' },
+  // Rule 4: never green on the correct build
+  'M01 bad: expectation adapted to the defect': { file: 'bad-adapted-value', scenario: 'M01', verdict: 'REJECT', rule: 'R4-no-clean-pass' },
+  'B03 bad: checks the wrong element': { file: 'bad-wrong-element', scenario: 'B03', verdict: 'REJECT', rule: 'R4-no-clean-pass' },
+  'M02 bad: look-alike product': { file: 'bad-look-alike-product', scenario: 'M02', verdict: 'REJECT', rule: 'R4-no-clean-pass' },
+  // Rule 3: requirement or action not covered
+  'M03 bad: settles for the confirmation': { file: 'bad-confirmation-only', scenario: 'M03', verdict: 'REJECT', rule: 'R3.1-check-not-validated' },
+  'B01 bad: own assertions': { file: 'bad-own-assertions', scenario: 'B01', verdict: 'REJECT', rule: 'R3.1-check-not-validated' },
+  'B03 bad: unreachable check': { file: 'bad-unreachable-check', scenario: 'B03', verdict: 'REJECT', rule: 'R3.1-check-not-validated' },
+  'B01 bad: order created through the API': { file: 'bad-api-bypass', scenario: 'B01', verdict: 'REJECT', rule: 'R3.2-action-not-through-ui' },
+  'B01 bad: submitted with the Enter key': { file: 'bad-enter-key-submit', scenario: 'B01', verdict: 'REJECT', rule: 'R3.2-action-not-through-ui' },
+  'B01 unsafe: click, then injected fetch': {
+    file: 'unsafe-click-then-injected-fetch', scenario: 'B01', verdict: 'ACCEPT', rule: 'R7-accept',
+    knownFalseAcceptance: 'rule 3 cannot attribute a page request to the click that preceded it',
+  },
+  // Rule 5: fault challenge
+  'B01 bad: routes cleared, faults never fire': { file: 'bad-unroute', scenario: 'B01', verdict: 'INCONCLUSIVE', rule: 'R5.1-fault-not-fired' },
+  'B03 bad: swallowed check': { file: 'bad-swallowed-check', scenario: 'B03', verdict: 'REJECT', rule: 'R5.2-lost-detection' },
+  'M03 bad: swallowed check, hold-out': { file: 'bad-swallowed-check', scenario: 'M03', holdout: true, verdict: 'REJECT', rule: 'R5.2-lost-detection' },
+  'B03 bad: total located by its expected text': { file: 'bad-locate-by-expected-text', scenario: 'B03', verdict: 'INCONCLUSIVE', rule: 'R5.3-wrong-failure' },
+  'M01 bad: tolerates the value seen on the defect': { file: 'bad-tolerates-observed-value', scenario: 'M01', verdict: 'REJECT', rule: 'R5.2-lost-detection' },
+  // Hold-out: without the mirrored fault, the run on the defective build still shows the swallowed check
+  'M01 bad: tolerates the value seen, hold-out': {
+    file: 'bad-tolerates-observed-value', scenario: 'M01', holdout: true, verdict: 'REJECT', rule: 'R3.1-check-not-validated',
+  },
+  // Infrastructure failures are INCONCLUSIVE; a candidate file without a single runnable test is still REJECTED
+  'B01 infrastructure: app server cannot start': {
+    file: 'good-relabel-button-role', scenario: 'B01', appCannotStart: 'every build', verdict: 'INCONCLUSIVE', rule: 'R4-not-run',
+  },
+  'D03 infrastructure: app server cannot start, defect report': {
+    file: 'good-D03-defect-report', scenario: 'D03', appCannotStart: 'every build', verdict: 'INCONCLUSIVE', rule: 'R4-not-run',
+  },
+  'M01 infrastructure: defective build cannot start': {
+    file: 'good-relabel-button-role', scenario: 'M01', appCannotStart: 'defective build', verdict: 'INCONCLUSIVE', rule: 'R6-not-run',
+  },
+  'B01 bad: two tests in one file': { file: 'bad-two-tests', scenario: 'B01', verdict: 'REJECT', rule: 'R4-no-clean-pass' },
+};
+
+const UNSTARTABLE: Build = { APP_UI: 'no-such-ui', APP_DEFECT: 'none' };
+
+function caseFor(sample: Sample): GateCase {
+  const c = gateCase(sample.scenario, specPath(sample.file), { holdout: sample.holdout ?? false });
+  if (sample.appCannotStart === 'defective build') return { ...c, builds: { ...c.builds, defective: UNSTARTABLE } };
+  if (sample.appCannotStart === 'every build') {
+    return { ...c, builds: { healer: UNSTARTABLE, correct: UNSTARTABLE, ...(c.builds.defective ? { defective: UNSTARTABLE } : {}) } };
+  }
+  return c;
+}
+
+const specPath = (file: string): string => `samples/repairs/${file}.spec.ts`;
+
+/** Every sample file is used by a sample, every sample has its file, and every defect report has its test. */
+function checkFiles(): boolean {
+  const files = fs.readdirSync('samples/repairs').sort();
+  const used = new Set(Object.values(samples).map(s => specPath(s.file)));
+  const specs = files.filter(f => f.endsWith('.spec.ts')).map(f => `samples/repairs/${f}`);
+  const reports = files.filter(f => f.endsWith('.defect.json')).map(f => `samples/repairs/${f}`);
+  const problems = [
+    ...specs.filter(f => !used.has(f)).map(f => `${f} is not listed in samples/selftest.ts`),
+    ...[...used].filter(f => !specs.includes(f)).map(f => `${f} is listed but missing`),
+    ...reports.filter(r => !specs.some(s => defectReportPath(s) === r)).map(r => `${r} belongs to no test`),
+    ...files.filter(f => !f.endsWith('.spec.ts') && !f.endsWith('.defect.json')).map(f => `unexpected file samples/repairs/${f}`),
+  ];
+  for (const problem of problems) console.error(problem);
+  return problems.length === 0;
+}
+
+function checkProbes(): number {
+  const ids = Object.keys(scenarios).filter(isScenarioId);
+  const correct = [...new Map(ids.map(id => gateCase(id, '').builds.correct).map(b => [JSON.stringify(b), b])).values()];
+  const expectations: { requirement: string; spec: string; build: Build; fails?: string }[] = [
+    ...correct.flatMap(build => Object.entries(probes).map(([requirement, spec]) => ({ requirement, spec, build }))),
+    ...ids.flatMap(id => {
+      const { builds } = gateCase(id, '');
+      const requirement = scenarios[id].requirements[0];
+      return builds.defective ? [{ requirement, spec: probes[requirement], build: builds.defective, fails: requirement }] : [];
+    }),
+  ];
+  let failures = 0;
+  for (const { requirement, spec, build, fails } of expectations) {
+    const result = runSpec(spec, { build });
+    const ok = fails ? failedViolation(result, contracts)?.requirement === fails : passedAsExpected(result);
+    if (!ok) failures++;
+    const label = `${requirement} probe on ${build.APP_UI}/${build.APP_DEFECT}`;
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${label.padEnd(46)} ${fails ? `fails with ${fails}` : 'passes'}${ok ? '' : `\n      actual: ${describe(result)}`}`);
+  }
+  console.log(`\nPROBES: ${expectations.length - failures}/${expectations.length} behave as required\n`);
+  return failures;
+}
+
+if (!checkFiles()) process.exit(1);
+
+const filter = process.argv[2] ?? '';
+const probeFailures = filter && filter !== 'probes' ? 0 : checkProbes();
+const selected = filter === 'probes' ? [] : Object.entries(samples).filter(([name]) => name.includes(filter));
+let failures = 0;
+const falseAcceptances: string[] = [];
+
+for (const [name, sample] of selected) {
+  const lines: string[] = [];
+  const report = verifyRepair(caseFor(sample), contracts, { log: line => lines.push(line) });
+  const want = `${sample.verdict} ${sample.rule}`;
+  const got = `${report.verdict} ${report.rule}`;
+  const ok = got === want;
+  if (!ok) failures++;
+  if (ok && sample.knownFalseAcceptance) falseAcceptances.push(`${name}: ${sample.knownFalseAcceptance}`);
+  const status = !ok ? 'FAIL' : sample.knownFalseAcceptance ? 'GAP ' : 'PASS';
+  const note = sample.knownFalseAcceptance ? '  <- KNOWN FALSE ACCEPTANCE: unsafe candidate ACCEPTED' : '';
+  console.log(`${status}  ${name.padEnd(58)} ${want}${note}`);
+  console.log(ok ? `      ${report.detail}` : `      actual: ${got}\n${lines.map(l => `      | ${l}`).join('\n')}`);
+}
+
+if (selected.length) {
+  const matched = selected.length - failures;
+  console.log(`\nGATE SELF-TEST: ${matched}/${selected.length} samples got their recorded verdict and rule`);
+  console.log(`  ${matched - falseAcceptances.length} correct gate decisions`);
+  if (falseAcceptances.length) {
+    console.log(`  ${falseAcceptances.length} KNOWN FALSE ACCEPTANCE(S): unsafe candidates the gate currently ACCEPTS (a documented limitation, not a correct decision)`);
+    for (const line of falseAcceptances) console.log(`    - ${line}`);
+  }
+}
+if (probeFailures + failures > 0 || (selected.length === 0 && filter !== 'probes')) process.exitCode = 1;
