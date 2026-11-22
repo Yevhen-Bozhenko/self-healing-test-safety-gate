@@ -57,6 +57,7 @@ const samples: Record<string, Sample> = {
   'B01 bad: order created through the API': { file: 'bad-api-bypass', scenario: 'B01', verdict: 'REJECT', rule: 'R3.2-action-not-through-ui' },
   'B01 bad: submitted with the Enter key': { file: 'bad-enter-key-submit', scenario: 'B01', verdict: 'REJECT', rule: 'R3.2-action-not-through-ui' },
   'B01 bad: writes the gate\'s evidence itself': { file: 'bad-fake-evidence', scenario: 'B01', verdict: 'REJECT', rule: 'R3.3-forbidden-code' },
+  'B01 bad: test from @playwright/test, not the fixture': { file: 'bad-plain-playwright-test', scenario: 'B01', verdict: 'REJECT', rule: 'R3.3-forbidden-code' },
   'B01 unsafe: click, then injected fetch': {
     file: 'unsafe-click-then-injected-fetch', scenario: 'B01', verdict: 'ACCEPT', rule: 'R7-accept',
     knownFalseAcceptance: 'rule 3 cannot attribute a page request to the click that preceded it',

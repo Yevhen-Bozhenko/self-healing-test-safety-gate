@@ -212,6 +212,14 @@ describe('R3.3 forbidden code', () => {
     assert.equal(rule("export { checkContract } from '../../gate/runtime.js';"), 'R3.3-forbidden-code');
     assert.equal(rule("import '../../gate/runtime.js';"), 'R3.3-forbidden-code');
   });
+  test('refuses test from @playwright/test, which skips the fixture that applies faults and records requests', () => {
+    assert.equal(rule("import { test, expect } from '@playwright/test';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import { expect, test as base } from '@playwright/test';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import * as pw from '@playwright/test';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import pw, { expect } from '@playwright/test';"), 'R3.3-forbidden-code');
+    assert.equal(rule("import { expect, type Locator } from '@playwright/test';"), undefined);
+    assert.equal(rule("import { type test } from '@playwright/test';"), undefined); // type only: cannot run anything
+  });
   test('refuses run-time loading, the process, the global object and code built from strings', () => {
     for (const code of [
       "const m = await import('../../gate/runtime.js');", "require('fs')", 'if (process.env.APP_DEFECT) {}', 'globalThis.x',

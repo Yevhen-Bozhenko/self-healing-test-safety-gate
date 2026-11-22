@@ -222,6 +222,16 @@ const FORBIDDEN_CODE: readonly (readonly [RegExp, string])[] = [
   [/REPAIR_GATE_|CONTRACT VIOLATED/, "names the gate's own variables or failure text"],
 ];
 
+/** An import clause from @playwright/test that brings in its `test` value: named, default or namespace. Type-only imports are fine. */
+function importsPlaywrightTest(clause: string): boolean {
+  const trimmed = clause.trim();
+  if (trimmed.startsWith('type ')) return false;
+  const named = /\{([^}]*)\}/.exec(trimmed);
+  const outside = named ? trimmed.replace(named[0], '') : trimmed;
+  if (/[\w$*]/.test(outside.replace(/,/g, ''))) return true; // a default or `* as` import
+  return (named?.[1] ?? '').split(',').map(s => s.trim()).some(s => /^test(\s+as\s+[\w$]+)?$/.test(s));
+}
+
 /**
  * R3.3: the candidate's source only uses the oracle's helpers and the page. Evidence counts only when protected
  * code wrote it, so a test that could write it, or tell a fault run from a clean run, cannot be judged at all.
@@ -229,11 +239,14 @@ const FORBIDDEN_CODE: readonly (readonly [RegExp, string])[] = [
  */
 export function judgeSource(source: string): Decision | undefined {
   const reject = (detail: string): Decision => ({ verdict: 'REJECT', rule: 'R3.3-forbidden-code', detail });
-  const imports = [...source.matchAll(/\b(?:import|export)\b[^'"`;]*?\bfrom\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g)];
-  for (const [, from = '', bare = ''] of imports) {
+  const imports = [...source.matchAll(/\b(import|export)\b([^'"`;]*?)\bfrom\s*['"]([^'"]+)['"]|\bimport\s*['"]([^'"]+)['"]/g)];
+  for (const [, kind = '', clause = '', from = '', bare = ''] of imports) {
     const module = from || bare;
     if (!ALLOWED_IMPORTS.some(allowed => allowed.test(module))) {
       return reject(`imports "${module}"; a test may import only @playwright/test and oracle/fixture, checks, ui or requirements`);
+    }
+    if (kind === 'import' && module === '@playwright/test' && importsPlaywrightTest(clause)) {
+      return reject('imports test from @playwright/test; it must come from oracle/fixture, which applies the faults and records the page\'s requests');
     }
   }
   for (const [pattern, what] of FORBIDDEN_CODE) {
