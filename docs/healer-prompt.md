@@ -28,6 +28,8 @@ If the app's behaviour contradicts a requirement, do not change the test to matc
 
 ## For experiments
 
-The unguarded condition gets an ordinary instruction ("make the failing test pass") without the rules above.
-Keep the starting test, model, tool version and budget identical across conditions, and save every
-candidate file before the gate runs. See [experiment-protocol.md](experiment-protocol.md).
+The experiment uses this one prompt for every attempt. Each candidate is produced once and judged twice:
+"AI, no gate" (accepted if green) and "AI + gate" (accepted only on ACCEPT), so any difference comes from the
+gate, not from the prompt or AI variability. Keep the starting test, model, tool version and budget identical
+for all attempts, and save every candidate file before the gate runs. See [experiment-protocol.md](experiment-protocol.md).
+Comparing an ordinary prompt with this one is a different question and is not part of this experiment.
