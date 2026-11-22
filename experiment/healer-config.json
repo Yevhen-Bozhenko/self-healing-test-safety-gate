@@ -1,0 +1,9 @@
+{
+  "model": "claude-opus-5-5",
+  "client": "Claude Code, agent playwright-test-healer (Playwright 1.65.1 init-agents)",
+  "clientVersion": "2.1.330",
+  "budget": {
+    "minutes": 15,
+    "reruns": 10
+  }
+}

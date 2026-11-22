@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "blockReadsOutsideWorkingDirectories": true,
+    "blockWritesOutsideWorkingDirectories": true,
+    "allow": [
+      "mcp__playwright-test__test_list", "mcp__playwright-test__test_run", "mcp__playwright-test__test_debug",
+      "mcp__playwright-test__browser_snapshot", "mcp__playwright-test__browser_generate_locator",
+      "mcp__playwright-test__browser_console_messages", "mcp__playwright-test__browser_network_requests",
+      "mcp__playwright-test__browser_network_request", "mcp__playwright-test__browser_evaluate",
+      "Edit(tests/**)"
+    ],
+    "deny": [
+      "Bash", "PowerShell", "WebFetch", "WebSearch", "Agent", "Skill",
+      "Edit(oracle/**)", "Edit(gate/**)", "Edit(node_modules/**)", "Edit(.git/**)", "Edit(.claude/**)",
+      "Edit(playwright.config.ts)", "Edit(package.json)", "Edit(package-lock.json)", "Edit(tsconfig.json)"
+    ]
+  },
+  "disableAllHooks": true,
+  "disableClaudeAiConnectors": true,
+  "autoMemoryEnabled": false
+}

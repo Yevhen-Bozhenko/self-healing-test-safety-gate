@@ -270,6 +270,7 @@ export class Runner {
       this.log(`${attempt.id}: ${e ? `healer build ${e.outcomes.healerBuild}, without gate ${e.noGate}, gate ${e.gate.verdict} ${e.gate.rule}`
         : judgement.infrastructure ? `INFRASTRUCTURE FAILURE: ${judgement.infrastructure}` : `no candidate (${judgement.noCandidate})`}`
         + (collected.integrity.protectedViolations.length ? `; PROTOCOL VIOLATION: ${collected.integrity.protectedViolations.join(', ')}` : '')
+        + (collected.integrity.otherChanges.length ? `; OTHER FILES CHANGED (not judged): ${collected.integrity.otherChanges.join(', ')}` : '')
         + (collected.transcriptMentions.length ? `; transcript mentions ${collected.transcriptMentions.join(', ')}` : ''));
     }
   }

@@ -4,7 +4,7 @@ Use this with the official Playwright healer agent, or any AI coding assistant a
 Replace the parts in `<angle brackets>`. Requirement texts come from `oracle/requirements.ts`.
 
 ```text
-Repair <tests/checkout.spec.ts>. It fails after a UI change.
+Repair <tests/checkout.spec.ts>. It fails on the current build of the app.
 
 Requirements this test protects (do not change them):
 - REQ-001: the order total equals the sum of its line items.
@@ -33,3 +33,24 @@ The experiment uses this one prompt for every attempt. Each candidate is produce
 gate, not from the prompt or AI variability. Keep the starting test, model, tool version and budget identical
 for all attempts, and save every candidate file before the gate runs. See [experiment-protocol.md](experiment-protocol.md).
 Comparing an ordinary prompt with this one is a different question and is not part of this experiment.
+
+## Official healer instructions
+
+The healer is Playwright's `playwright-test-healer` agent, kept exactly as `npx playwright init-agents` writes it
+(`experiment/healer-plugin/agents/playwright-test-healer.md`). Its instructions are its system prompt; this
+prompt is the task it receives. In places they disagree:
+
+| The agent's instructions | This prompt |
+| --- | --- |
+| "Fixing assertions and expected values" | Do not change an expected value |
+| If the test seems correct but still fails, mark it `test.fixme()` with a comment | Leave it failing with a defect report (DEFECT_IDENTIFIED); skip only if the test cannot run, with `test.skip(true, 'REQ-…')` |
+| Continue "until the test runs successfully", "do the most reasonable thing possible to pass the test" | A test may end red on purpose when the app breaks a requirement |
+| "Run all tests" first | Repair one named test |
+
+This is an experimental consideration, not something to fix. The experiment measures the official healer as
+shipped, with the guarded prompt as the only extra guidance, so the agent text stays unchanged. The gate judges
+what the healer produced: it treats `test.fixme()` like `test.skip()`, so it is held to the same skip rules.
+A candidate that follows the agent's instructions over the prompt is an outcome to record, not an invalid
+attempt. The article should name this conflict when it reports how often the healer followed the prompt.
+Running all tests also means every `test_run` usually runs the other two tests as well; each call counts as one
+test run in the pilot guide's count.
