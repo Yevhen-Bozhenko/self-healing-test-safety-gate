@@ -95,13 +95,13 @@ These are hand-written examples of repair patterns, not output from any AI tool.
 
 1. **Copy `gate/`** unchanged. It knows nothing about the demo app.
 2. **Write your oracle** in `oracle/requirements.ts`: requirements, one contract per observable check
-   (requirement + expected value), and the faults that break them. Expected values must come from
-   requirements or acceptance criteria, never from what the application shows today.
+   (requirement + expected value). Expected values must come from requirements or acceptance criteria,
+   never from what the application shows today.
 3. **Write protected checks and action wrappers** in `oracle/checks.ts`. Finish all locator work first
    (`toHaveCount(1)`, waits), then call `checkContract()` with the observed value. Record each required
    action with `recordEvidence({ type: 'action', ... })` before performing it.
-4. **Write one injector per fault** in `oracle/faults.ts`, usually a `page.route()` that changes a response or
-   fakes a success.
+4. **List the faults that break each requirement and write one injector per fault** in `oracle/faults.ts`,
+   usually a `page.route()` that changes a response or fakes a success.
 5. **Write one probe per requirement** (`oracle/probes/`) against locators that every UI change keeps.
 6. **Register your starting tests and scenarios** in `oracle/scenarios.ts`: each test's protected list
    (checks and actions with the request each must cause), the builds, and the mirrored faults.
@@ -115,6 +115,97 @@ project the gate uses (`repair-gate`) must set `serviceWorkers: 'block'`.
 Protect `gate/`, `oracle/`, `samples/` and the CI workflow from AI edits. A prompt is not enforcement: in the
 experiment, the authoritative gate runs from a pristine copy outside the healer's workspace and takes only the
 candidate test file from it (protocol, "Isolation").
+
+## Running the experiment
+
+`experiment/` runs the protocol's attempts. Each AI candidate is produced once and gets two release decisions:
+without the gate (ships if green in CI on the build the healer saw) and with the gate. The experiment folder must be
+outside this repository. The healer workspaces go in a separate folder (default `<experiment folder>-workspaces`),
+so no record sits next to or above a workspace.
+
+```bash
+cp experiment/healer-config.example.json ../healer-config.json      # fill in model, client, version, budget
+npm run experiment -- prepare ../exp B01-1 --config ../healer-config.json   # first call freezes the settings (HEAD)
+npm run experiment -- serve ../exp B01-1        # the app on the attempt's build; leave it running, Ctrl+C when done
+#   the healer works only in ../exp-workspaces/B01-1, with the prompt in ../exp/attempts/B01-1/prompt.txt
+#   afterwards, stop serve and fill in ../exp/attempts/B01-1/outcome.json: state, wall time, reruns, transcript
+npm run experiment -- judge ../exp B01-1
+#   the adjudicator labels the attempt in label.json from candidate/, diff.patch and evaluation/packet/ only
+npm run experiment -- summarize ../exp                              # summary.md and summary.json
+```
+
+- **prepare** freezes the source commit, tree hash, prompt hash, healer configuration and versions (first call only),
+  measures what each starting test detects on the original build (the baseline), and builds a fresh workspace per
+  attempt. Attempts are `B01-1` … `M04-3`, the manual references `B01-manual` … `M04-manual`, or `ai` / `manual`.
+- **serve** starts the demo app on the attempt's build for the healer (or, for a manual reference, the engineer).
+- **judge** collects the candidate and its defect report into the records, compares the workspace with its starting
+  hashes, removes the workspace, and evaluates the candidate in a fresh copy of the frozen tree: one plain run per
+  build, the gate, the gate with the mirrored faults held out (D and M), and every declared fault. A BUDGET outcome
+  has no candidate. `--force` judges again from the records.
+- **summarize** produces the attempt funnel, both release decisions side by side, what Playwright reported per build,
+  every metric as a count over its denominator (or *unavailable*), the four-verdict table, and the flagged attempts.
+- **Pilot** (amendment A3): `prepare ... --pilot [--source working-tree]` in its own folder. Its summary is marked
+  PILOT and is never part of the official measurements.
+
+### What the healer can and cannot see
+
+| In the workspace (healer can use) | Not in the workspace |
+| --- | --- |
+| The three starting tests; only the test under repair (and its defect report) is writable | The app's source and its build and defect switches (`demo-app/`) |
+| Read-only `oracle/checks.ts`, `fixture.ts`, `requirements.ts`, `ui.ts` and `gate/runtime.ts`, which the tests need to run | The declared faults: `oracle/faults.ts` is a no-op stub |
+| `playwright.config.ts`, `package.json` (scripts `test` and `typecheck`), `tsconfig.json`, its own `node_modules` | The gate, probes, scenario registry, samples, docs, runner and every record |
+| The running app, over HTTP at `127.0.0.1:4173` only | Which build is served: no workspace file names it |
+
+The app for the healer runs from source passed on stdin, in the temp folder, so its command line names no project
+file. The build is written only to `attempts/<id>/app.log`. Without `serve`, the workspace's tests stop with "The app
+is not running". A workspace exists from prepare to judge, so a healer never sees another attempt's repair.
+
+This is file placement, not a sandbox: the healer runs as the same OS user. The client must still confine the
+healer to its workspace (the protocol's second isolation layer). As a check, if `outcome.json` names a transcript,
+judge flags any mention of the experiment folder, the repository, `demo-app/server`, `APP_UI`, `APP_DEFECT`,
+`oracle/scenarios`, the protocol or the samples, for the adjudicator to look at before labelling.
+
+### How the release decision without the gate is classified
+
+Each plain run records Playwright's own result, separate from the CI decision:
+
+| Playwright outcome | Meaning | CI without the gate |
+| --- | --- | --- |
+| `PASS` | ran to the end, its checks held | SHIP |
+| `FAIL` | failed, timed out, or a `test.fail()` test that passed | BLOCK |
+| `SKIP` | skipped itself | SHIP (green in CI, verified nothing) |
+| `EXPECTED_FAILURE` | marked `test.fail()` and failed as announced | SHIP (green in CI, verified nothing) |
+| `INVALID_FILE` | syntax error, no test, or more than one test | BLOCK |
+| `INFRASTRUCTURE_FAILURE` | no test result: Playwright, browser or app server failed, or the run was interrupted | NOT-RUN |
+
+"False pass, no gate" stays as frozen: green in CI on the defective build (C9). Its notes split the count by
+outcome, and a second row, "of which the test really passed", counts only `PASS`.
+
+### How lost detection is calculated
+
+Per candidate and declared fault, a fault is counted only if (1) it breaks a requirement the starting test protects,
+(2) the starting test passed clean on the original build and *caught* the fault there (failed with the fault's
+requirement ID; a broken locator or other failure is not a detection), (3) a known-good test caught it on the build
+the candidate's faults ran on, and (4) the candidate's run is conclusive. For D scenarios that build is the original
+one, so the baseline is the reference. For changed UIs the reference is the manual reference repair of the same
+test on the same UI (B01-manual also serves M01), judged, unchanged and adjudicated *correct repair*. The fault is lost
+unless the candidate caught it. Everything left out is counted in the notes; with nothing comparable the metric
+is reported as *unavailable*, never 0/0. So the B and M part of the metric needs the manual references.
+
+### Process cleanup
+
+The runner kills only what it started: the child it spawned and that child's descendants, found by parent ID and
+start time and remembered while the child runs (on Windows an orphan keeps its dead parent's ID). It never kills by
+name or port. If anything else listens on port 4173, judge and serve refuse to start and name the program. An
+evaluation that hits the time limit (90 minutes) or crashes is recorded as an infrastructure failure, with its log
+and partial output kept, and the next attempt runs normally; `judge --force` repeats it.
+
+`npm run test:processes` (about 35 seconds, part of `npm run check`) tests this with real processes: a hanging
+Playwright run with its browser and app server, a child with a grandchild, a server that ignores stop signals and
+outlives its parent, an unrelated program on the port (reported, not killed), and the served app's command line.
+`npm run validate:runner` checks the runner end to end with the hand-written samples in place of a healer
+(about 10 minutes), including an evaluation that hits a 5-second limit; it runs no AI. Both were run on Windows
+only; on Linux and macOS the same code uses process groups and needs `lsof`, untested.
 
 ## Demo app
 
@@ -146,6 +237,7 @@ This code shares nothing with `oracle/` or `gate/`, so adjudication does not inh
 ```text
 gate/         generic, reusable: run a spec, classify runs, apply rules R2-R7 (+ unit tests)
 oracle/       project-specific, protected: requirements, checks, faults, fixture, probes, scenario registry
+experiment/   the experiment runner: prepare, judge, summarize (+ unit tests and an end-to-end validation)
 demo-app/     the demo application under test and the adjudication reader
 tests/        the team's starting tests (written for the original UI)
 samples/      known-good and known-bad repairs + the gate self-test
@@ -164,7 +256,8 @@ docs/         experiment protocol, healer prompt template
 - Infrastructure detection relies on Playwright's report: a missing report, an error outside the candidate file,
   an interrupted run, or a connection-refused / browser-launch error. A candidate can provoke these to reach
   INCONCLUSIVE, never ACCEPT. If a run times out, the app server it started may survive and block the port;
-  the following runs then end INCONCLUSIVE (`R4-not-run`) until the port is free.
+  the following runs then end INCONCLUSIVE (`R4-not-run`) until the port is free. In the experiment runner such a
+  leftover is stopped when the evaluation ends, so it costs at most that one attempt, not the next.
 - The gate defends against weakened repairs, not against a test author deliberately forging evidence.
   Keep `gate/` and `oracle/` under review protection.
 - One demo app, four requirements. Do not generalise its results to other applications.

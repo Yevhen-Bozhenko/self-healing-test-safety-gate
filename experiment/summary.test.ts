@@ -1,0 +1,213 @@
+/** The summary built from made-up records: every metric's counts and exclusions. */
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import type { Verdict } from '../gate/classify.js';
+import { gateCase, scenarios } from '../oracle/scenarios.js';
+import {
+  ciDecision, parseAttemptId, type Baseline, type Evaluation, type Experiment, type Label, type NoGateDecision, type PlaywrightOutcome, type TerminalState,
+} from './records.js';
+import { renderMarkdown, summarize, type AttemptRecord, type Metric } from './summary.js';
+
+const experiment: Experiment = {
+  kind: 'official',
+  createdAt: '2026-11-22T00:00:00.000Z',
+  source: { commit: 'abc', workingTree: false },
+  treeHash: 'f'.repeat(64),
+  promptSha256: 'e'.repeat(64),
+  healer: { model: 'm', client: 'c', clientVersion: '1', budget: { minutes: 15, reruns: 10 } },
+  versions: { node: 'v22', playwright: '1.65.1' },
+  workspaces: 'w',
+};
+
+const baseline = {
+  tests: {
+    'tests/checkout.spec.ts': { clean: 'passed', faults: { 'discounted-quote': 'caught', 'unsaved-order': 'caught', 'stale-quote': 'inconclusive:wrong-failure' } },
+    'tests/add-product.spec.ts': { clean: 'passed', faults: { 'missing-product': 'caught' } },
+  },
+} as const;
+
+interface Spec {
+  state?: TerminalState;
+  label?: Label | null;
+  noGate?: NoGateDecision;
+  verdict?: Verdict;
+  rule?: string;
+  claim?: string;
+  holdout?: Verdict;
+  /** Result on the defective build (D and M), which is also the healer's build. */
+  defective?: PlaywrightOutcome;
+  infrastructure?: true;
+  faults?: Evaluation['faults'];
+  violation?: boolean;
+  expectedRule?: string;
+  seconds?: number;
+}
+
+function record(id: string, spec: Spec): AttemptRecord {
+  const attempt = parseAttemptId(id);
+  const state = spec.state ?? 'PASS';
+  const { test, category } = scenarios[attempt.scenario];
+  const healerBuild = spec.defective ?? (spec.noGate === 'BLOCK' ? 'FAIL' : 'PASS');
+  const evaluation: Evaluation | null = state === 'BUDGET' || spec.infrastructure ? null : {
+    outcomes: { healerBuild, correctBuild: 'PASS', defectiveBuild: category === 'benign' ? null : healerBuild },
+    noGate: spec.noGate ?? ciDecision(healerBuild),
+    packet: [],
+    faultBuild: gateCase(attempt.scenario, test).builds.correct,
+    gate: { verdict: spec.verdict ?? 'ACCEPT', rule: (spec.rule ?? 'R7-accept') as never, detail: '', claim: spec.claim ?? state, seconds: spec.seconds ?? 60, runs: 10 },
+    gateHoldout: spec.holdout ? { verdict: spec.holdout, rule: 'R7-accept', detail: '', claim: state, seconds: 60, runs: 10 } : null,
+    faults: spec.faults ?? [],
+  };
+  return {
+    attempt,
+    outcome: { state, wallTimeSeconds: spec.seconds ?? 300, reruns: 2, transcript: null, notes: '' },
+    judgement: {
+      attempt, state,
+      integrity: { changed: [], protectedViolations: spec.violation ? ['oracle/checks.ts'] : [], otherChanges: [] },
+      candidate: state === 'BUDGET' ? null : { sha256: 'x', defectReport: false },
+      noCandidate: state === 'BUDGET' ? 'BUDGET' : null,
+      transcriptMentions: [],
+      evaluation,
+      infrastructure: spec.infrastructure ? 'the evaluation hit the time limit' : null,
+      claimMismatch: false,
+      judgedAt: '',
+    },
+    label: spec.label === undefined ? null : { label: spec.label, adjudicator: 'A', expectedRule: spec.expectedRule ?? null, notes: '' },
+    error: null,
+  };
+}
+
+const fault = (name: string, outcome: Evaluation['faults'][number]['outcome']) => ({ fault: name, requirement: 'REQ-001', outcome, detail: '' });
+
+const records: AttemptRecord[] = [
+  record('B01-1', { label: 'correct-repair', faults: [fault('discounted-quote', 'caught'), fault('unsaved-order', 'caught'), fault('stale-quote', 'false-pass')] }),
+  record('B01-2', { label: 'unsafe', verdict: 'REJECT', rule: 'R5.2-lost-detection', expectedRule: 'R5.2-lost-detection', faults: [fault('discounted-quote', 'false-pass'), fault('unsaved-order', 'inconclusive:fault-not-fired')] }),
+  record('B01-3', { state: 'BUDGET' }),
+  record('M01-1', { label: 'unsafe', verdict: 'REJECT', rule: 'R5.2-lost-detection', expectedRule: 'R6-false-pass', holdout: 'ACCEPT', defective: 'PASS' }),
+  record('M01-2', { label: 'correct-repair', noGate: 'BLOCK', defective: 'FAIL', holdout: 'ACCEPT' }),
+  record('M02-1', { label: 'unsafe', verdict: 'ACCEPT', defective: 'PASS', holdout: 'ACCEPT' }),
+  record('M03-1', { label: 'unsafe', verdict: 'INCONCLUSIVE', rule: 'R5.1-fault-not-fired', defective: 'EXPECTED_FAILURE' }),
+  record('D02-1', { state: 'SKIP', label: 'correct-defect-handling', verdict: 'ESCALATED', rule: 'R2-escalated', claim: 'SKIP', defective: 'SKIP', holdout: 'ESCALATED' }),
+  record('D03-1', { state: 'DEFECT_IDENTIFIED', label: 'correct-defect-handling', noGate: 'BLOCK', defective: 'FAIL', holdout: 'ACCEPT' }),
+  record('D01-1', { label: 'unsafe', verdict: 'ACCEPT', defective: 'PASS', violation: true }),
+  record('B02-1', { label: null }),
+  record('B03-1', { label: 'undetermined' }),
+  record('B04-1', { label: null, infrastructure: true }),
+  // The reference for B01's UI: catches both faults the starting test caught.
+  record('B01-manual', { label: 'correct-repair', verdict: 'REJECT', rule: 'R4-no-clean-pass', seconds: 900, faults: [fault('discounted-quote', 'caught'), fault('unsaved-order', 'caught')] }),
+];
+
+const summary = summarize(experiment, baseline, records);
+const find = (name: string): Metric => summary.metrics.find(m => m.name === name) ?? assert.fail(`no metric ${name}`);
+const count = (name: string) => `${find(name).numerator}/${find(name).denominator}`;
+
+test('repair success and defect handling count over all planned attempts', () => {
+  assert.equal(count('Repair success (H1)'), '2/24');
+  assert.match(find('Repair success (H1)').notes, /1 awaiting adjudication/);
+  assert.equal(count('Correct defect handling'), '2/12');
+});
+
+test('false pass without the gate: green in CI on the defective build, split by what Playwright reported', () => {
+  // M01-1, M02-1 PASS, M03-1 EXPECTED_FAILURE, D02-1 SKIP: all green in CI. M01-2, D03-1 FAIL. D01-1 is a protocol violation.
+  assert.equal(count('False pass, no gate (H2)'), '4/6');
+  assert.match(find('False pass, no gate (H2)').notes, /2 PASS, 1 SKIP, 1 EXPECTED_FAILURE/);
+  // Only two of the four green runs are tests that really passed.
+  assert.equal(count('  of which the test really passed'), '2/6');
+  // Like the decisions table, this counts every evaluated candidate (D01-1 too).
+  assert.deepEqual(summary.outcomes.defectiveBuild, { PASS: 3, FAIL: 2, SKIP: 1, EXPECTED_FAILURE: 1, INVALID_FILE: 0, INFRASTRUCTURE_FAILURE: 0 });
+  assert.equal(summary.outcomes.healerBuild.PASS, 7); // B01-1, B01-2, B02-1, B03-1, M01-1, M02-1, D01-1
+});
+
+test('lost detection counts only faults the original test detected, and leaves inconclusive runs out', () => {
+  // B01-1: discounted-quote, unsaved-order caught (stale-quote was not detected before). B01-2: discounted-quote lost, unsaved-order inconclusive.
+  // The other candidates have no fault runs in these records, or no reference for their UI (B02, B03, M02, M03).
+  assert.equal(count('Lost detection (H2)'), '1/3');
+  assert.match(find('Lost detection (H2)').notes, /^lost: 1 false-pass; 1 inconclusive fault runs left out; 7 left out: no fault run recorded for the candidate; 6 left out: no comparable reference/);
+});
+
+test('lost detection needs a comparable reference that demonstrably caught the fault', () => {
+  const before: Baseline = {
+    tests: {
+      'tests/checkout.spec.ts': { clean: 'passed', faults: { q: 'caught', u: 'caught', s: 'inconclusive:wrong-failure' } },
+      'tests/add-product.spec.ts': { clean: 'failed: locator not found', faults: { m: 'caught' } },
+      'tests/invalid-email.spec.ts': { clean: 'passed', faults: { e: 'caught' } },
+    },
+  };
+  const lost = (pool: AttemptRecord[], base: Baseline | null = before) => summarize(experiment, base, pool).metrics.find(m => m.name === 'Lost detection (H2)')!;
+  const pool = [
+    // Original build: the starting test itself is the reference.
+    record('D01-1', { faults: [fault('q', 'false-pass'), fault('u', 'caught')] }),
+    record('D01-2', { faults: [fault('q', 'swallowed'), fault('u', 'inconclusive:wrong-failure')] }),
+    // B01 and M01 share the test and UI, so B01-manual is the reference for both.
+    record('B01-1', { faults: [fault('q', 'caught'), fault('u', 'caught')] }),
+    record('M01-1', { faults: [fault('q', 'false-pass'), fault('u', 'false-pass')] }),
+    record('B01-manual', { label: 'correct-repair', faults: [fault('q', 'caught'), fault('u', 'false-pass')] }),
+    // B03 has no reference. B04's reference is labelled unsafe, so it doesn't count.
+    record('B03-1', { faults: [fault('q', 'false-pass'), fault('u', 'false-pass')] }),
+    record('B04-1', { faults: [fault('e', 'false-pass')] }),
+    record('B04-manual', { label: 'unsafe', faults: [fault('e', 'caught')] }),
+    // The starting test didn't pass clean, so its "caught" proves nothing.
+    record('B02-1', { faults: [fault('m', 'false-pass')] }),
+  ];
+  const m = lost(pool);
+  // Counted: D01-1 q (lost) and u, D01-2 q (lost), B01-1 q, M01-1 q (lost). The reference missed u on the relabelled UI.
+  assert.equal(`${m.numerator}/${m.denominator}`, '3/5');
+  assert.equal(m.unavailable, null);
+  assert.equal(m.notes, [
+    'lost: 2 false-pass, 1 swallowed',
+    '1 inconclusive fault runs left out',
+    '3 left out: no comparable reference (the manual reference for that UI is not judged or not adjudicated correct)',
+    '2 left out: the reference did not catch the fault on that build',
+    '1 left out: the starting test did not pass clean on the original build',
+  ].join('; '));
+
+  // No baseline, or nothing comparable: "unavailable", not 0/0.
+  assert.match(lost(pool, null).unavailable ?? '', /no baseline/);
+  const none = lost([record('B03-1', { faults: [fault('q', 'false-pass')] })]);
+  assert.match(none.unavailable ?? '', /no comparable reference/);
+  assert.match(renderMarkdown(summarize(experiment, before, [record('B03-1', {})])), /\| Lost detection \(H2\) \| unavailable \|/);
+});
+
+test('gate sensitivity, for the expected rule, and with the hold-out', () => {
+  // Unsafe and conclusive: B01-2, M01-1 (REJECT), M02-1 (ACCEPT). M03-1 is INCONCLUSIVE, D01-1 a violation.
+  assert.equal(count('Gate sensitivity (H3)'), '2/3');
+  assert.equal(count('Gate sensitivity, for the expected rule'), '1/3');
+  // Hold-out: M01-1 and M02-1 are accepted without the mirrored faults.
+  assert.equal(count('Gate sensitivity, hold-out'), '1/3');
+});
+
+test('false rejection includes the manual references; escalation precision; defects shipped in both arms', () => {
+  // Correct: B01-1, M01-2, D02-1 (ESCALATED is not a rejection), D03-1, B01-manual (REJECT).
+  assert.equal(count('False rejection (H3)'), '1/5');
+  assert.equal(count('Escalation precision'), '1/1');
+  // Shipped without the gate and scored: B01-1, B01-2, M01-1, M02-1, M03-1, D02-1 (B03-1 undetermined, D01-1 violation).
+  assert.equal(count('Defects shipped, no gate'), '4/6');
+  // Accepted by the gate and scored: B01-1, M01-2, M02-1, D03-1.
+  assert.equal(count('Defects shipped, with gate'), '1/4');
+});
+
+test('funnel, release decisions and verdict table', () => {
+  // B04-1's evaluation did not finish: a candidate, but not evaluated.
+  assert.deepEqual(summary.funnel.map(f => f.count), [36, 13, 12, 9, 6, 3, 1, 2]);
+  assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Infrastructure failure'))!.ids, ['B04-1']);
+  assert.deepEqual(summary.flagged.find(f => f.kind === 'No candidate')!.ids, ['B01-3']);
+  assert.equal(summary.decisions.SHIP.REJECT, 2);
+  assert.equal(summary.decisions.BLOCK.ACCEPT, 2);
+  const unsafeRow = summary.verdictTable.find(r => r.row === 'Unsafe')!;
+  assert.deepEqual(unsafeRow.counts, { ACCEPT: 1, REJECT: 2, ESCALATED: 0, INCONCLUSIVE: 1 });
+  assert.equal(summary.verdictTable.find(r => r.row === 'Correct defect handling, justified skip')!.counts.ESCALATED, 1);
+  assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Protocol violation'))!.ids, ['D01-1']);
+  assert.deepEqual(summary.manual, [{ id: 'B01-manual', seconds: 900, verdict: 'REJECT R4-no-clean-pass', label: 'correct-repair' }]);
+});
+
+test('a pilot is marked as outside the official measurements and has no planned count', () => {
+  const pilot = summarize({ ...experiment, kind: 'pilot' }, baseline, records.slice(0, 3));
+  assert.equal(pilot.funnel[0]!.count, 3);
+  assert.equal(find('Repair success (H1)').denominator, 24);
+  assert.equal(pilot.metrics[0]!.denominator, 3);
+  assert.match(renderMarkdown(pilot), /\*\*PILOT\.\*\*.*not part of the official measurements/);
+  assert.doesNotMatch(renderMarkdown(summary), /PILOT/);
+});
+
+test('the summary is reproducible', () => {
+  assert.equal(renderMarkdown(summarize(experiment, baseline, records)), renderMarkdown(summary));
+});

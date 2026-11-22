@@ -6,7 +6,20 @@
  */
 import type { Page, Route } from '@playwright/test';
 import { activeFault, recordEvidence } from '../gate/runtime.js';
-import type { FaultId } from './requirements.js';
+import type { RequirementId } from './requirements.js';
+
+/** Each breaks one requirement; the gate challenges tests with them. */
+export const faults = {
+  'discounted-quote': { requirement: 'REQ-001', description: 'The cart quote charges 80% of the line sum.' },
+  'stale-quote': { requirement: 'REQ-001', description: 'The cart total ignores the last line added.' },
+  'missing-product': { requirement: 'REQ-002', description: 'Notebook is missing from the catalogue.' },
+  'unavailable-product': { requirement: 'REQ-002', description: 'Notebook is listed, but its add control is disabled.' },
+  'unsaved-order': { requirement: 'REQ-003', description: 'Checkout confirms the order without saving it.' },
+  'dropped-line': { requirement: 'REQ-003', description: 'Checkout saves the order without its last line.' },
+  'email-accepted': { requirement: 'REQ-004', description: 'Checkout accepts an invalid email and confirms the order.' },
+  'silent-rejection': { requirement: 'REQ-004', description: 'Checkout rejects an invalid email without telling the user.' },
+} as const satisfies Record<string, { requirement: RequirementId; description: string }>;
+export type FaultId = keyof typeof faults;
 
 type Json = Record<string, unknown>;
 type Injector = (page: Page, fired: () => void) => Promise<unknown>;

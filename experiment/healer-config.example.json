@@ -1,0 +1,6 @@
+{
+  "model": "set-me",
+  "client": "set-me",
+  "clientVersion": "set-me",
+  "budget": { "minutes": 15, "reruns": 10 }
+}

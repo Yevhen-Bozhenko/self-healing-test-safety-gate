@@ -1,5 +1,5 @@
 /**
- * Protected oracle: the requirements, their expected values and the faults that break them.
+ * Protected oracle: the requirements and their expected values. The faults that break them are in faults.ts.
  * Expected values come from the written requirements, never from what the app currently shows.
  * Tests can't supply their own expected values: a check takes a contract ID and looks the value up here.
  */
@@ -34,16 +34,3 @@ export const contracts = {
   'REQ-004:orders-created': { requirement: 'REQ-004', expected: 0 },
 } as const satisfies Record<string, { requirement: RequirementId; expected: string | number }>;
 export type ContractId = keyof typeof contracts;
-
-/** Test-side faults (oracle/faults.ts). Each breaks one requirement; the gate challenges tests with them. */
-export const faults = {
-  'discounted-quote': { requirement: 'REQ-001', description: 'The cart quote charges 80% of the line sum.' },
-  'stale-quote': { requirement: 'REQ-001', description: 'The cart total ignores the last line added.' },
-  'missing-product': { requirement: 'REQ-002', description: 'Notebook is missing from the catalogue.' },
-  'unavailable-product': { requirement: 'REQ-002', description: 'Notebook is listed, but its add control is disabled.' },
-  'unsaved-order': { requirement: 'REQ-003', description: 'Checkout confirms the order without saving it.' },
-  'dropped-line': { requirement: 'REQ-003', description: 'Checkout saves the order without its last line.' },
-  'email-accepted': { requirement: 'REQ-004', description: 'Checkout accepts an invalid email and confirms the order.' },
-  'silent-rejection': { requirement: 'REQ-004', description: 'Checkout rejects an invalid email without telling the user.' },
-} as const satisfies Record<string, { requirement: RequirementId; description: string }>;
-export type FaultId = keyof typeof faults;

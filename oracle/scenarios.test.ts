@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { describe, test } from 'node:test';
 import { requirementsOf } from '../gate/classify.js';
-import { contracts, faults } from './requirements.js';
+import { faults } from './faults.js';
+import { contracts } from './requirements.js';
 import { gateCase, isScenarioId, mirrors, probes, scenarios, startingTests } from './scenarios.js';
 
 const ids = Object.keys(scenarios).filter(isScenarioId);

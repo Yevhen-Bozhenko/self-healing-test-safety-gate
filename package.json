@@ -6,16 +6,19 @@
   "license": "MIT",
   "type": "module",
   "engines": {
-    "node": ">=22"
+    "node": ">=22.13"
   },
   "scripts": {
     "typecheck": "tsc",
-    "test:unit": "node --import tsx --test \"gate/**/*.test.ts\" \"oracle/**/*.test.ts\"",
+    "test:unit": "node --import tsx --test \"gate/**/*.test.ts\" \"oracle/**/*.test.ts\" \"experiment/**/*.test.ts\"",
+    "test:processes": "node --import tsx --test experiment/processes.integration.ts",
     "selftest": "node --import tsx samples/selftest.ts",
     "verify": "node --import tsx gate/cli.ts",
     "demo": "node --import tsx demo-app/server.ts",
     "adjudicate": "node --import tsx demo-app/adjudicate.ts",
-    "check": "npm run typecheck && npm run test:unit && npm run selftest"
+    "check": "npm run typecheck && npm run test:unit && npm run test:processes && npm run selftest",
+    "experiment": "node --import tsx experiment/cli.ts",
+    "validate:runner": "node --import tsx experiment/validate.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

@@ -4,7 +4,8 @@
  */
 import { requirementsOf } from '../gate/classify.js';
 import type { GateCase } from '../gate/verify.js';
-import { contracts, faults, type ContractId, type FaultId, type RequirementId } from './requirements.js';
+import { faults, type FaultId } from './faults.js';
+import { contracts, type ContractId, type RequirementId } from './requirements.js';
 
 /** Demo-app build settings (demo-app/server.ts). */
 export type AppUi = 'original' | 'relabel' | 'renamed-ids' | 'moved-summary' | 'testids';
