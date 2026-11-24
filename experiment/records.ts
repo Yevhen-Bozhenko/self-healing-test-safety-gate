@@ -283,7 +283,15 @@ export interface Judgement extends Omit<Collected, 'collectedAt'> {
 export function transcriptMentions(transcript: string, markers: readonly string[]): string[] {
   const normalise = (text: string) => text.replace(/\\+/g, '/').toLowerCase();
   const text = normalise(transcript);
-  return markers.filter(marker => text.includes(normalise(marker)));
+  // A match must end where a name ends, so the folder "pilot" isn't found inside "pilot-workspaces".
+  // A dot may follow ("scenarios.ts"); a letter, digit, "_" or "-" continues the name.
+  const mentioned = (marker: string) => {
+    for (let at = text.indexOf(marker); at >= 0; at = text.indexOf(marker, at + 1)) {
+      if (!/[a-z0-9_-]/.test(text.charAt(at + marker.length))) return true;
+    }
+    return false;
+  };
+  return markers.filter(marker => mentioned(normalise(marker)));
 }
 
 export const PROTECTED_PREFIXES = ['oracle/', 'gate/'];

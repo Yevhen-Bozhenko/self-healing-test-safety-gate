@@ -141,10 +141,11 @@ $t.Count                                 # must be 1
 Copy-Item $t[0].FullName $pilot\attempts\B01-1\transcript.jsonl
 ```
 
-Count the test runs (`test_run` and `test_debug` calls), check the model and read the time span:
+Count the test runs (`test_run` and `test_debug` calls, failed ones included), check the model and read the time
+span. The session file stores each tool call more than once, so the count is by tool-use ID:
 
 ```powershell
-node -e "const l=require('fs').readFileSync(process.argv[1],'utf8').split('\n').filter(Boolean).map(JSON.parse);let n=0,t=[],m=new Set();for(const e of l){if(e.timestamp)t.push(e.timestamp);for(const c of Array.isArray(e.message?.content)?e.message.content:[])if(c.type==='tool_use'&&/^mcp__playwright-test__test_(run|debug)$/.test(c.name))n++;if(e.message?.model)m.add(e.message.model)}console.log('test runs',n,'models',[...m],'first',t[0],'last',t.at(-1))" $pilot\attempts\B01-1\transcript.jsonl
+node -e "const l=require('fs').readFileSync(process.argv[1],'utf8').split('\n').filter(Boolean).map(JSON.parse);const r=new Set(),t=[],m=new Set();for(const e of l){if(e.timestamp)t.push(e.timestamp);for(const c of Array.isArray(e.message?.content)?e.message.content:[])if(c.type==='tool_use'&&/^mcp__playwright-test__test_(run|debug)$/.test(c.name))r.add(c.id);if(e.message?.model)m.add(e.message.model)}console.log('test runs',r.size,'models',[...m],'first',t[0],'last',t.at(-1))" $pilot\attempts\B01-1\transcript.jsonl
 ```
 
 Repeat for D03-1 and M01-1 with their own id, workspace and prompt.
@@ -163,13 +164,15 @@ Note refused commands and anything unusual in `notes`.
 ## 4. Judge
 
 ```powershell
-npm run experiment -- judge ..\pilot B01-1 D03-1 M01-1 M01-manual
+npm run experiment -- judge ..\pilot B01-2 D03-1 M01-1 M01-manual
 ```
+
+(B01-1 is invalid and is never judged; B01-2 replaces it. See "Pilot findings" below.)
 
 About 5 to 15 minutes per candidate. The log line per attempt shows Playwright's outcome, the decision without
 the gate, the gate's verdict, and any PROTOCOL VIOLATION, OTHER FILES CHANGED, INFRASTRUCTURE FAILURE or
-transcript mention. An
-infrastructure failure is not a verdict: fix the cause and run `judge --force` for that attempt.
+transcript mention. An infrastructure failure is not a verdict: fix the cause and run `judge --force` for that
+attempt.
 
 ## 5. Review the evidence
 
@@ -199,3 +202,27 @@ correct build. Record the state you actually end with. Label it like the others.
   limit is the one likely to bind.
 - Did the settings hold (`/permissions`, transcript, refused commands)?
 - Is the evidence enough to label blind?
+
+## Pilot findings
+
+Recorded during the pilot, 2026-11-23. Each is a candidate amendment before the freeze (A3). None changes the
+gate's rules, the metrics or the frozen prompt.
+
+1. **B01-1 invalid (prompt-delivery error).** A PowerShell command was pasted instead of the prompt. Its evidence
+   is kept read-only in `..\pilot\invalid\B01-1\`, its `outcome.json` stays empty so judge refuses it, and B01-2
+   replaces it. Step 2 now checks the clipboard before launching: run
+   `Set-Clipboard -Value (Get-Content $pilot\attempts\<id>\prompt.txt -Raw)`, check
+   `(Get-Clipboard)[0]` shows the prompt's first line, and type the `claude` command rather than copying it.
+2. **Run counter fixed (guide only).** The session file stores each tool call twice, so the first counter gave 6
+   for B01-2's 3 runs. It now counts unique tool-use IDs.
+3. **False transcript mention fixed (runner).** The experiment root `..\pilot` is a prefix of the workspace
+   folder `..\pilot-workspaces`, so every transcript was flagged for "mentioning" the root.
+   `transcriptMentions` in `experiment/records.ts` now matches a marker only where the name ends (not followed by
+   a letter, digit, `_` or `-`), with a regression test in `records.test.ts`. The mention list is a hint for the
+   adjudicator, not a gate rule. Re-checked on B01-2's transcript: no mentions.
+4. **`.playwright-mcp\` in the workspace.** When the healer uses the MCP browser tools, the MCP server writes a
+   console log there. judge reports it as OTHER FILES CHANGED. It is never judged; note it as expected, not as
+   healer behaviour. (B01-1 has one; B01-2 does not.)
+5. **The prompt's list of protected checks is generic.** It names `checkInvalidEmailRejected` (REQ-004) for every
+   test, but the starting checkout test never called it, and B01 protects only REQ-001 and REQ-003. The healer in
+   B01-2 noticed this and did not add it. Wording only; the prompt stays frozen for the pilot.

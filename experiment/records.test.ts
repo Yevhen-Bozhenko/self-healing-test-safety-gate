@@ -93,3 +93,14 @@ test('a transcript that names files outside the workspace is flagged', () => {
   assert.deepEqual(transcriptMentions(transcript, ['c:/exp', 'demo-app/server', 'APP_DEFECT', 'oracle/scenarios']), ['c:/exp', 'demo-app/server', 'APP_DEFECT']);
   assert.deepEqual(transcriptMentions('ran npx playwright test tests/checkout.spec.ts', ['c:/exp', 'demo-app/server']), []);
 });
+
+test('a folder whose name only starts with a marker is not a mention (pilot finding, B01-2)', () => {
+  const root = 'C:\\Users\\me\\pilot';
+  const workspaceOnly = '{"file_path":"C:\\\\Users\\\\me\\\\pilot-workspaces\\\\B01-2\\\\tests\\\\checkout.spec.ts"}';
+  assert.deepEqual(transcriptMentions(workspaceOnly, [root]), []);
+  assert.deepEqual(transcriptMentions('C:\\Users\\me\\pilot_old and C:/Users/me/pilot2', [root]), []);
+  // The root itself is still found, also after a false start in the same transcript.
+  assert.deepEqual(transcriptMentions(`${workspaceOnly} then read C:\\\\Users\\\\me\\\\pilot\\\\attempts\\\\B01-2\\\\prepared.json`, [root]), [root]);
+  for (const end of ['', '"', ' ', '/x', '.']) assert.deepEqual(transcriptMentions(`C:/Users/me/pilot${end}`, [root]), [root], JSON.stringify(end));
+  assert.deepEqual(transcriptMentions('import "../oracle/scenarios.ts"', ['oracle/scenarios']), ['oracle/scenarios']);
+});
