@@ -71,6 +71,14 @@ export class Runner {
   private get baselineFile() { return path.join(this.root, 'baseline.json'); }
   private records(id: string) { return path.join(this.root, 'attempts', id); }
 
+  /** The title of `invalid/<id>/INVALID.md`, if the operator declared the attempt invalid; otherwise null. */
+  private invalidReason(id: string): string | null {
+    const file = path.join(this.root, 'invalid', id, 'INVALID.md');
+    if (!fs.existsSync(file)) return null;
+    const title = fs.readFileSync(file, 'utf8').split(/\r?\n/).find(line => line.startsWith('# '));
+    return title ? title.slice(2).trim() : 'declared invalid';
+  }
+
   experiment(): Experiment {
     if (!fs.existsSync(this.experimentFile)) throw new Error(`${this.root} has no experiment.json: run prepare with --config first`);
     const experiment = readJson<Experiment>(this.experimentFile);
@@ -228,6 +236,8 @@ export class Runner {
     for (const attempt of attempts) {
       const records = this.records(attempt.id);
       const prepared = this.prepared(attempt.id);
+      const invalid = this.invalidReason(attempt.id);
+      if (invalid) throw new Error(`${attempt.id} is declared invalid (${invalid}): it is never judged`);
       const judgementFile = path.join(records, 'judgement.json');
       if (fs.existsSync(judgementFile) && !force) throw new Error(`${attempt.id} is already judged; pass --force to judge it again`);
       const outcome = readOutcome(readJson(path.join(records, 'outcome.json')), attempt.arm, experiment.healer.budget);
@@ -290,7 +300,7 @@ export class Runner {
     const baseline = fs.existsSync(this.baselineFile) ? readJson<Baseline>(this.baselineFile) : null;
     const records: AttemptRecord[] = this.preparedAttempts().map(attempt => {
       const dir = this.records(attempt.id);
-      const record: AttemptRecord = { attempt, outcome: null, judgement: null, label: null, error: null };
+      const record: AttemptRecord = { attempt, outcome: null, judgement: null, label: null, error: null, invalid: this.invalidReason(attempt.id) };
       try {
         const outcome = readJson<Record<string, unknown>>(path.join(dir, 'outcome.json'));
         if (outcome.state !== null) record.outcome = readOutcome(outcome, attempt.arm, experiment.healer.budget);

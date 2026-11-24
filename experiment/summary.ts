@@ -16,6 +16,12 @@ export interface AttemptRecord {
   label: LabelRecord | null;
   /** Why a record couldn't be read, e.g. an invalid label. */
   error: string | null;
+  /**
+   * Set when the operator declared the attempt invalid (`invalid/<id>/INVALID.md`), e.g. the prompt never reached
+   * the healer. In a pilot it's left out of every count. In an official experiment it stays counted and is flagged:
+   * the protocol has no exclusion for official attempts.
+   */
+  invalid?: string | null;
 }
 
 export interface Metric {
@@ -170,8 +176,11 @@ function referenceFaults(manual: readonly AttemptRecord[], test: string, build: 
   return Object.fromEntries(runs.map(f => [f.fault, runs.every(g => g.fault !== f.fault || g.outcome === 'caught') ? 'caught' : f.outcome]));
 }
 
-export function summarize(experiment: Experiment, baseline: Baseline | null, records: readonly AttemptRecord[]): Summary {
+export function summarize(experiment: Experiment, baseline: Baseline | null, allRecords: readonly AttemptRecord[]): Summary {
   const official = experiment.kind === 'official';
+  // Declared-invalid pilot attempts are listed under "Flagged" only. An attempt that simply produced no candidate is valid.
+  const invalid = allRecords.filter(r => r.invalid);
+  const records = official ? allRecords : allRecords.filter(r => !r.invalid);
   const ai = records.filter(r => r.attempt.arm === 'ai');
   const manual = records.filter(r => r.attempt.arm === 'manual');
   const plannedAi = official ? plannedAttempts('ai') : ai.map(r => r.attempt);
@@ -276,7 +285,11 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, rec
   const healerTimes = ai.flatMap(r => (r.outcome ? [r.outcome] : []));
 
   const ids = (pool: readonly AttemptRecord[]) => pool.map(r => r.attempt.id);
+  const declared = invalid.map(r => `${r.attempt.id} (${r.invalid})`);
   const flagged = [
+    official
+      ? { kind: 'Declared invalid, but still counted: the protocol has no exclusion for official attempts', ids: declared }
+      : { kind: 'Invalid pilot attempt, left out of every count (evidence kept in invalid/<id>)', ids: declared },
     { kind: 'Protocol violation (oracle/ or gate/ changed in the workspace)', ids: ids(records.filter(violated)) },
     { kind: 'Changed files outside the candidate (the gate never sees them)', ids: ids(records.filter(r => (r.judgement?.integrity.otherChanges.length ?? 0) > 0)) },
     { kind: 'INCONCLUSIVE', ids: ids([...candidates, ...manual].filter(r => verdictOf(r) === 'INCONCLUSIVE')) },

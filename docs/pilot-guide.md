@@ -226,3 +226,11 @@ gate's rules, the metrics or the frozen prompt.
 5. **The prompt's list of protected checks is generic.** It names `checkInvalidEmailRejected` (REQ-004) for every
    test, but the starting checkout test never called it, and B01 protects only REQ-001 and REQ-003. The healer in
    B01-2 noticed this and did not add it. Wording only; the prompt stays frozen for the pilot.
+6. **Invalid attempts counted in the pilot summary fixed (runner, 2026-11-24).** A pilot has no plan, so its
+   denominators are the prepared attempts, and B01-1 (still prepared, never judged) made repair success 1/2. An
+   attempt is now declared invalid by `..\pilot\invalid\<id>\INVALID.md`. Its title is the reason. In a pilot it
+   is left out of every count and listed under "Flagged", and judge refuses it; its records stay where they are.
+   An attempt that simply ends without a candidate (BUDGET, no test file) is still valid and still counts as
+   unsuccessful. In an official experiment the file excludes nothing: the protocol has no exclusion for official
+   attempts (H1 is over all 24 planned), so it is only flagged. Tests: `summary.test.ts`, `validate:runner`.
+   Pilot summary after the fix: repair success 1/1 (B01-2).

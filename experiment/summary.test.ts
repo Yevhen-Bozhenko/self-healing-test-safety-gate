@@ -208,6 +208,31 @@ test('a pilot is marked as outside the official measurements and has no planned 
   assert.doesNotMatch(renderMarkdown(summary), /PILOT/);
 });
 
+test('a declared-invalid pilot attempt is left out of every count; a valid attempt without a candidate stays (pilot finding, B01-1)', () => {
+  // As in the pilot: B01-1 never got the prompt, so it has no outcome and was never judged; B01-2 replaced it.
+  const b011: AttemptRecord = { ...record('B01-1', {}), outcome: null, judgement: null, invalid: 'B01-1: INVALID PILOT (prompt-delivery error)' };
+  const b012 = record('B01-2', { label: 'correct-repair' });
+  const pool = [b011, b012];
+  const pilot = summarize({ ...experiment, kind: 'pilot' }, baseline, pool);
+  const h1 = pilot.metrics.find(m => m.name === 'Repair success (H1)')!;
+  assert.equal(`${h1.numerator}/${h1.denominator}`, '1/1');
+  assert.deepEqual(pilot.funnel.map(f => f.count), [1, 1, 1, 1, 1, 1, 0, 0]);
+  assert.equal(pilot.states.benign['not recorded'], 0);
+  assert.deepEqual(pilot.flagged, [{ kind: 'Invalid pilot attempt, left out of every count (evidence kept in invalid/<id>)', ids: ['B01-1 (B01-1: INVALID PILOT (prompt-delivery error))'] }]);
+
+  // A valid attempt that ended without a candidate (BUDGET) is an unsuccessful attempt, not an invalid one.
+  const withBudget = summarize({ ...experiment, kind: 'pilot' }, baseline, [...pool, record('M01-1', { state: 'BUDGET' })]);
+  const h1Budget = withBudget.metrics.find(m => m.name === 'Repair success (H1)')!;
+  assert.equal(`${h1Budget.numerator}/${h1Budget.denominator}`, '1/2');
+  assert.deepEqual(withBudget.flagged.find(f => f.kind === 'No candidate')!.ids, ['M01-1']);
+
+  // Official attempts can't be excluded by the operator: still counted, and flagged.
+  const official = summarize(experiment, baseline, pool);
+  assert.equal(official.funnel[1]!.count, 1); // B01-2's outcome; B01-1 counted as not recorded
+  assert.equal(official.states.benign['not recorded'], 1);
+  assert.deepEqual(official.flagged.find(f => f.kind.startsWith('Declared invalid'))!.ids, ['B01-1 (B01-1: INVALID PILOT (prompt-delivery error))']);
+});
+
 test('the summary is reproducible', () => {
   assert.equal(renderMarkdown(summarize(experiment, baseline, records)), renderMarkdown(summary));
 });

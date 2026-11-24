@@ -244,6 +244,16 @@ try {
     runner.summarize();
     assert.equal(fs.readFileSync(path.join(root, 'summary.md'), 'utf8'), first);
   });
+  await check('an attempt declared invalid (invalid/<id>/INVALID.md) is never judged and is left out of the pilot summary', async () => {
+    const before = summary.funnel[0]!.count;
+    fs.mkdirSync(path.join(root, 'invalid', 'B01-1'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'invalid', 'B01-1', 'INVALID.md'), '# B01-1: INVALID (validation)\n');
+    await assert.rejects(runner.judge(expandAttempts(['B01-1']), { force: true }), /declared invalid/);
+    const after = runner.summarize();
+    assert.equal(after.funnel[0]!.count, before - 1);
+    assert.deepEqual(after.flagged.find(f => f.kind.startsWith('Invalid pilot attempt'))?.ids, ['B01-1 (B01-1: INVALID (validation))']);
+    assert.ok(fs.existsSync(path.join(records('B01-1'), 'judgement.json')), 'its records are kept');
+  });
   await check('nothing is left on the app port', () => {
     assert.deepEqual(listeners(APP_PORT), []);
   });
