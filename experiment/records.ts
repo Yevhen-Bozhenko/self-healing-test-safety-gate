@@ -171,6 +171,8 @@ export interface Prepared {
   workspace: string;
   manifest: Manifest;
   preparedAt: string;
+  /** Set when prepare ran with --use-frozen: the defining files the repository had changed since the freeze. */
+  repositoryChanged?: string[];
 }
 
 /**
@@ -262,6 +264,11 @@ export interface Collected {
   noCandidate: string | null;
   /** Outside paths and names the healer's transcript mentions. */
   transcriptMentions: string[];
+  /**
+   * How the client versions and models the transcript records differ from experiment.json's healer settings;
+   * empty if they match. Null for a manual reference. Absent in records judged before this check existed.
+   */
+  client?: string[] | null;
   collectedAt: string;
 }
 
@@ -274,6 +281,38 @@ export interface Judgement extends Omit<Collected, 'collectedAt'> {
   /** The healer's claim doesn't match the test (e.g. says PASS, but the test skips). */
   claimMismatch: boolean;
   judgedAt: string;
+}
+
+/**
+ * Every client version and model a Claude Code session file records: the `version` on each entry and the
+ * `model` of each assistant message. Claude Code's own local messages carry the model "<synthetic>"; they are
+ * not model calls and are left out. Lines that are not JSON are skipped.
+ */
+export function transcriptClient(transcript: string): { versions: string[]; models: string[] } {
+  const versions = new Set<string>();
+  const models = new Set<string>();
+  for (const line of transcript.split('\n')) {
+    let entry: { version?: unknown; type?: unknown; message?: { model?: unknown } };
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof entry?.version === 'string') versions.add(entry.version);
+    const model = entry?.type === 'assistant' ? entry.message?.model : undefined;
+    if (typeof model === 'string' && model !== '<synthetic>') models.add(model);
+  }
+  return { versions: [...versions].sort(), models: [...models].sort() };
+}
+
+/** How what the transcript records differs from the healer settings (pilot finding: the client auto-updated). */
+export function clientProblems(found: { versions: readonly string[]; models: readonly string[] }, healer: HealerConfig): string[] {
+  return [
+    found.versions.length === 0 ? 'the transcript records no client version' : '',
+    ...found.versions.filter(v => v !== healer.clientVersion).map(v => `client version ${v} (expected ${healer.clientVersion})`),
+    found.models.length === 0 ? 'the transcript records no model' : '',
+    ...found.models.filter(m => m !== healer.model).map(m => `model ${m} (expected ${healer.model})`),
+  ].filter(Boolean);
 }
 
 /**

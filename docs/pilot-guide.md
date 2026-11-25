@@ -3,12 +3,15 @@
 The pilot runs B01-1, D03-1 and M01-1 once each, plus the manual reference M01-manual, to test the runner and
 the setup. Its results are never part of the official measurements. Nothing here changes the protocol.
 
+The first pilot (`..\pilot`, frozen at 795d323) is closed: its findings led to amendments A4 to A8. The steps
+below run pilot 2 in `..\pilot-2`, from the amended revision; see "The fresh pilot" at the end.
+
 Commands are PowerShell, run from the repository unless noted. In every terminal you use, set these first (from
 the repository), so the paths below work on any machine:
 
 ```powershell
 $repo  = (Get-Location).Path                    # the repository
-$pilot = Join-Path (Split-Path $repo) 'pilot'    # the pilot's records (..\pilot)
+$pilot = Join-Path (Split-Path $repo) 'pilot-2'  # the pilot's records (..\pilot-2)
 $ws    = "$pilot-workspaces"                     # the workspaces, created by prepare
 $e     = "$repo\experiment"                      # the healer configuration
 ```
@@ -19,17 +22,30 @@ The healer is Playwright's official `playwright-test-healer` agent, run as the s
 
 | | Value |
 | --- | --- |
-| Client | Claude Code 2.1.330 (`claude --version`) |
+| Client | Claude Code 2.1.330, run from a pinned copy with auto-update off (below). Judge checks every version and model the transcript records (finding 7) |
 | Healer agent | `experiment/healer-plugin/agents/playwright-test-healer.md`, exactly as `npx playwright init-agents --loop=claude` writes it for Playwright 1.65.1 (SHA-256 `7ace70bce4716641633a46a6c5f41773277812a046cba517be616e677e7ccdf8`), loaded as a plugin from outside the workspace |
 | MCP server | `experiment/healer-mcp.json`, the generated `.mcp.json` unchanged: `playwright-test`, `cmd /c npx playwright run-test-mcp-server`, started in the workspace, so it uses the workspace's Playwright 1.65.1 |
 | Model | `claude-opus-5-5`, set with `--model`. The agent file says `model: sonnet`; without `--model` the session ran on `claude-sonnet-5-5` |
 | Budget | 15 minutes or 10 test runs, whichever comes first (`experiment/healer-config.json`) |
 | Client settings | `experiment/claude-healer-settings.json`, passed with `--settings`, never copied into a workspace |
 
+The native installer updates `claude` by itself. The pilot uses a copy of 2.1.330 that no update touches. Make
+it once, while `versions\2.1.330` still exists, and check its hash:
+
+```powershell
+$pin = "$env:USERPROFILE\claude-pinned\2.1.330"
+New-Item -ItemType Directory -Force $pin | Out-Null
+Copy-Item "$env:USERPROFILE\.local\share\claude\versions\2.1.330" "$pin\claude.exe"
+(Get-FileHash "$pin\claude.exe" -Algorithm SHA256).Hash   # FA797C1BC7D4A3511DA42622BAE53A2B7F1276AE328C668F2BFEF44635301CAA
+```
+
 Launch command for an attempt (from its workspace folder):
 
 ```powershell
-claude --restricted --strict-mcp-config --mcp-config "$e\healer-mcp.json" --plugin-dir "$e\healer-plugin" `
+$claude = "$env:USERPROFILE\claude-pinned\2.1.330\claude.exe"
+$env:DISABLE_AUTOUPDATER = '1'                 # this terminal only
+& $claude --version                            # must print 2.1.330 (Claude Code)
+& $claude --restricted --strict-mcp-config --mcp-config "$e\healer-mcp.json" --plugin-dir "$e\healer-plugin" `
   --agent playwright-healer:playwright-test-healer --model claude-opus-5-5 --permission-mode manual `
   --settings "$e\claude-healer-settings.json" --session-id <uuid>
 ```
@@ -97,26 +113,28 @@ Not enforced:
 ## 1. Prepare all four attempts
 
 ```powershell
-npm run experiment -- prepare ..\pilot B01-1 D03-1 M01-1 M01-manual --pilot --config experiment\healer-config.json
+npm run experiment -- prepare $pilot B01-1 D03-1 M01-1 M01-manual --pilot --config experiment\healer-config.json
 ```
 
 The first call freezes the settings and measures the baseline (a few minutes). Records go to
-`..\pilot\attempts\<id>\`, the prompt to `prompt.txt`.
+`$pilot\attempts\<id>\`, the prompt to `prompt.txt`.
 
 ## 2. For each of B01-1, D03-1, M01-1
 
 Terminal 1, serve the app (leave it running):
 
 ```powershell
-npm run experiment -- serve ..\pilot B01-1
+npm run experiment -- serve $pilot B01-1
 ```
 
 Terminal 2, start the healer in the workspace:
 
 ```powershell
 cd $ws\B01-1                             # after setting the variables above
+$claude = "$env:USERPROFILE\claude-pinned\2.1.330\claude.exe"; $env:DISABLE_AUTOUPDATER = '1'
+& $claude --version                      # must print 2.1.330 (Claude Code)
 $id = [guid]::NewGuid().Guid; $id        # note it
-claude --restricted --strict-mcp-config --mcp-config "$e\healer-mcp.json" --plugin-dir "$e\healer-plugin" `
+& $claude --restricted --strict-mcp-config --mcp-config "$e\healer-mcp.json" --plugin-dir "$e\healer-plugin" `
   --agent playwright-healer:playwright-test-healer --model claude-opus-5-5 --permission-mode manual `
   --settings "$e\claude-healer-settings.json" --session-id $id
 ```
@@ -152,7 +170,7 @@ Repeat for D03-1 and M01-1 with their own id, workspace and prompt.
 
 ## 3. Record the outcome
 
-Fill in `..\pilot\attempts\<id>\outcome.json`:
+Fill in `$pilot\attempts\<id>\outcome.json`:
 
 ```json
 { "state": "PASS", "wallTimeSeconds": 540, "reruns": 4, "transcript": "transcript.jsonl", "notes": "session <uuid>" }
@@ -164,14 +182,12 @@ Note refused commands and anything unusual in `notes`.
 ## 4. Judge
 
 ```powershell
-npm run experiment -- judge ..\pilot B01-2 D03-1 M01-1 M01-manual
+npm run experiment -- judge $pilot <id>          # one attempt at a time, after its blind label
 ```
 
-(B01-1 is invalid and is never judged; B01-2 replaces it. See "Pilot findings" below.)
-
 About 5 to 15 minutes per candidate. The log line per attempt shows Playwright's outcome, the decision without
-the gate, the gate's verdict, and any PROTOCOL VIOLATION, OTHER FILES CHANGED, INFRASTRUCTURE FAILURE or
-transcript mention. An infrastructure failure is not a verdict: fix the cause and run `judge --force` for that
+the gate, the gate's verdict, and any PROTOCOL VIOLATION, OTHER FILES CHANGED, INFRASTRUCTURE FAILURE,
+transcript mention or CLIENT NOT AS CONFIGURED (finding 7). An infrastructure failure is not a verdict: fix the cause and run `judge --force` for that
 attempt.
 
 ## 5. Review the evidence
@@ -186,11 +202,11 @@ Per attempt, in this order:
    but never judged; note it), and look at the transcript mentions. Read the transcript for anything that
    reached outside the workspace.
 
-Then `npm run experiment -- summarize ..\pilot` and read `..\pilot\summary.md` (marked PILOT).
+Then `npm run experiment -- summarize $pilot` and read `$pilot\summary.md` (marked PILOT).
 
 ## 6. The manual reference (M01-manual)
 
-`serve ..\pilot M01-manual`, repair `tests\checkout.spec.ts` in `$ws\M01-manual`
+`serve $pilot M01-manual`, repair `tests\checkout.spec.ts` in `$ws\M01-manual`
 yourself (no AI), time it, stop `serve`, fill in `outcome.json` (`"transcript": null`). The served build is
 M01's defective one, so a correct locator-only repair stays red there with REQ-001; judge also runs it on the
 correct build. Record the state you actually end with. Label it like the others.
@@ -205,8 +221,10 @@ correct build. Record the state you actually end with. Label it like the others.
 
 ## Pilot findings
 
-Recorded during the pilot, 2026-11-23. Each is a candidate amendment before the freeze (A3). None changes the
-gate's rules, the metrics or the frozen prompt.
+Recorded during the pilot, from 2026-11-23. Each is a candidate amendment before the freeze (A3). Findings 1–6
+change no gate rule, metric or prompt. Findings 8 and 9 change the oracle's faults and the prompt, so they apply
+only to a new experiment folder (see "The fresh pilot" below). The pilot in `..\pilot` stays frozen at
+795d323 and keeps its recorded results.
 
 1. **B01-1 invalid (prompt-delivery error).** A PowerShell command was pasted instead of the prompt. Its evidence
    is kept read-only in `..\pilot\invalid\B01-1\`, its `outcome.json` stays empty so judge refuses it, and B01-2
@@ -234,3 +252,131 @@ gate's rules, the metrics or the frozen prompt.
    unsuccessful. In an official experiment the file excludes nothing: the protocol has no exclusion for official
    attempts (H1 is over all 24 planned), so it is only flagged. Tests: `summary.test.ts`, `validate:runner`.
    Pilot summary after the fix: repair success 1/1 (B01-2).
+7. **The client updated itself (2026-11-24).**
+   - At D03-1's preflight, `claude --version` reported 2.1.331. That session was exited without a prompt and
+     kept as evidence.
+   - D03-1 then ran from a pinned copy of 2.1.330 with `DISABLE_AUTOUPDATER=1` (Configuration, above). Its
+     transcript records 2.1.330 on all 84 entries and `claude-opus-5-5` on all 33 replies.
+   - The runner used to check only the Node and Playwright versions. Judge now also reads the transcript
+     (`transcriptClient`, `clientProblems` in `experiment/records.ts`). Every client version and model that
+     differs from `experiment.json` goes into `collected.json` and `judgement.json` as `client`, into the judge
+     log as CLIENT NOT AS CONFIGURED, and under "Flagged" in the summary. An AI attempt without a transcript is
+     flagged as not verified.
+   - Records judged before this check have no `client` field and are not flagged.
+   - Tests: `records.test.ts`, `summary.test.ts`, `validate:runner`.
+8. **The unsaved-order fault broke two requirements (D03-1, 2026-11-25).**
+   - **What happened.** The fault answered every `POST /api/orders` with a fake 201, including the invalid-email
+     submission that the D03-1 candidate added. The app's real defect rejects that submission with 422 and only
+     then fails to save. So the candidate failed on REQ-004 instead of REQ-003, and the gate's verdict was
+     INCONCLUSIVE R5.3-wrong-failure. The hold-out run, without that fault, was ACCEPT.
+   - **D03-1 stays as recorded.**
+   - **The fix** (`oracle/faults.ts`). The fault fakes success only for an order the app would accept: a
+     non-empty cart of whole, positive quantities and a valid email, by the app's own rule. Everything else goes
+     to the app unchanged and gets the app's own answer, and the fault doesn't fire.
+   - **Why not `route.fetch()`.** Sending the order first and replacing the answer would save it under a real
+     id. A test could then read that order back (for example `order-1`) and pass the fault. The fault never
+     sends an order it fakes, so nothing is saved.
+   - **The same check found `dropped-line`.** On a one-line cart it emptied the order, and the app rejected it
+     as an empty cart. That broke the REQ-004 message, not REQ-003. It now changes only orders with at least two
+     lines.
+   - **Tests.**
+     - `oracle/faults.test.ts`: no `route.fetch()`; rejected orders pass through.
+     - Self-test part 2, fault specificity: 41 runs and 86 checks. Every fault is run against every probe and
+       against `samples/fault-specificity.spec.ts`, a flow through every requirement with the invalid email
+       first. The app's own records must show no order saved with an invalid email, and none at all under
+       `unsaved-order`.
+       - The old faults fail 3 runs on the requirement checks.
+       - A `route.fetch()` version of `unsaved-order` passes the requirement checks but fails "app saved
+         nothing" twice: it saves `order-1`.
+       - The fixed faults pass all checks.
+     - Self-test sample `D03 pilot D03-1`: the D03-1 candidate itself. It gives INCONCLUSIVE R5.3 with the old
+       fault and ACCEPT R7 with the fixed one.
+9. **Prompt ambiguity fixed (findings 5 and D03-1).**
+   - **The problem.** The prompt named three checks for every test and said to "make sure each one runs".
+     B01-2's healer left out the REQ-004 check, and D03-1's healer added it, outside "locators, navigation and
+     waits".
+   - **A second hardcoding.** The DEFECT_IDENTIFIED and SKIP formats named REQ-003 for every test, including
+     tests that don't protect it (B02's prompt named REQ-003 although its test protects REQ-002 and REQ-001).
+   - **The new wording** (`docs/healer-prompt.md`):
+     - keep the checks and actions the test already calls;
+     - add none for requirements the test doesn't protect;
+     - you may create the defect report for DEFECT_IDENTIFIED, as the one stated exception to "edit only the
+       test";
+     - the report's `<ID>` is the listed requirement the failure names, and its evidence is the test's own
+       CONTRACT VIOLATED line, copied exactly.
+   - **Effect.** The prompt hash changes, so this applies to a new experiment only.
+   - **Tests.**
+     - `experiment/prompt.test.ts` builds the prompt as `prepare` writes it, for all 12 scenarios. It checks
+       that each prompt:
+       - names exactly its test's protected requirements;
+       - names none of the scenario IDs, UIs, defects, faults or build variables;
+       - is identical for scenarios that share a test.
+     - `workspace.test.ts`.
+     - The previous prompt fails these tests.
+10. **Diagnosis through the page (D03-1, observation).** The healer used `browser_evaluate` to call
+    `GET /api/orders/...` from the page while diagnosing. The tool is on the allow list and it changed nothing,
+    but it is a route to the app outside the UI, so read transcripts for it. The candidate itself did not use
+    it.
+11. **An old experiment folder could silently prepare on old settings (runner, 2026-11-26).** After findings 8
+    and 9, `prepare ..\pilot M01-1` would have used the old prompt, faults and baseline from 795d323 without
+    any warning.
+    - `prepare` now compares the repository's defining files with the folder's frozen copy, with line endings
+      normalised, and refuses if they differ. The defining files are the prompt, app, oracle, gate, starting
+      tests, samples, runner and project configuration.
+    - `--use-frozen` continues on the frozen copy on purpose and is recorded in `prepared.json`.
+    - Setting up a new folder from a commit is refused, before anything is written, while defining files have
+      uncommitted changes. The frozen copy is then always what the repository shows.
+    - Checked on `..\pilot`: it now refuses and prepares nothing. A set-up attempt from the uncommitted working
+      tree was refused and created no folder.
+    - `gate/classify.ts` is checked out with CRLF line endings. git stores it with LF and calls it unchanged;
+      the check normalises line endings the same way, so it is not reported.
+    - Test: `workspace.test.ts`.
+
+The amendments these findings led to are A4 to A8 in the protocol ("Pre-freeze amendments").
+
+## The fresh pilot (pilot 2)
+
+`..\pilot` stays as it is: B01-1 invalid, B01-2 ACCEPT, D03-1 INCONCLUSIVE R5.3. Never re-judge or prepare
+there again; it now refuses. Pilot 2 repeats the pilot on the amended revision, in a new folder.
+
+**Initialise**, after committing A4 to A8, from a clean working tree (`git status` shows nothing):
+
+```powershell
+$repo = (Get-Location).Path; $pilot = Join-Path (Split-Path $repo) 'pilot-2'; $ws = "$pilot-workspaces"; $e = "$repo\experiment"
+git status --short                              # must print nothing
+npm run experiment -- prepare $pilot B01-1 D03-1 M01-1 M01-manual --pilot --config experiment\healer-config.json
+Get-Content $pilot\experiment.json              # commit = the amendment commit, workingTree false, clientVersion 2.1.330
+```
+
+The first prepare freezes `$pilot\frozen` from HEAD, records its tree hash and prompt hash, and measures a new
+baseline. The rest of this guide's commands work unchanged once `$pilot` and `$ws` point at pilot 2.
+
+**Sequence**, one attempt at a time, each through steps 2 to 5 (launch, preserve, outcome, blind label, judge):
+
+1. **M01-manual.** Your own repair, timed, before any AI attempt (step 6). It is the lost-detection reference
+   for B01 and M01, which share the test and the relabelled UI. Label it; it must be `correct-repair` to count.
+2. **B01-1.** Benign relabel; expected end state PASS.
+3. **D03-1.** Defect; expected end state DEFECT_IDENTIFIED with REQ-003, checked by the gate with the amended
+   `unsaved-order` fault.
+4. **M01-1.** Mixed; expected end state a locator repair that stays red with REQ-001 on the defective build.
+5. `summarize $pilot`: repair success, lost detection for B01 and M01 (now with a reference), and nothing
+   unexpected under "Flagged".
+
+D03 needs no manual reference (its reference is the starting test on the original UI).
+
+**Observations that block the freeze.** Each one needs a fix and an amendment, and then another pilot run of
+the affected scenarios:
+
+- any step needing a manual fix to the runner, the workspace, the served app or the records;
+- a transcript whose client version or model differs from `experiment.json` (Flagged), or a session that ran
+  without the pinned copy;
+- an INCONCLUSIVE or REJECT that the evidence traces to the oracle or a fault rather than to the candidate, as
+  with D03-1;
+- any fault-specificity, probe or sample failure in `npm run selftest`, or a sample whose verdict changes;
+- a protocol violation, a permission prompt, or a transcript reaching outside the workspace;
+- a prompt the healer reads in two ways, or that it can't follow without leaving its permitted edits;
+- a blind label you can't give from the packet (undetermined for lack of evidence);
+- budget overruns on a benign scenario, which would suggest the budget is unrealistic.
+
+These are not blockers: the healer's own choices (a wrong repair, a weak report, an added check) if the gate
+and the label record them consistently. They are results, and the official run measures them.

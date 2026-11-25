@@ -1,6 +1,8 @@
 /**
  * Usage:
- *   npm run experiment -- prepare <dir> <attempt...> [--config <healer.json>] [--source <commit>|working-tree] [--pilot] [--workspaces <dir>]
+ *   npm run experiment -- prepare <dir> <attempt...> [--config <healer.json>] [--source <commit>|working-tree] [--pilot] [--workspaces <dir>] [--use-frozen]
+ *     An existing experiment refuses to prepare when the repository's prompt, app, oracle, gate, tests, samples,
+ *     runner or project configuration differ from its frozen copy; --use-frozen continues on the frozen copy on purpose.
  *   npm run experiment -- serve <dir> <attempt>      runs the app for the healer until Ctrl+C
  *   npm run experiment -- judge <dir> <attempt...> [--force]
  *   npm run experiment -- summarize <dir>
@@ -22,7 +24,10 @@ const repo = path.resolve(import.meta.dirname, '..');
 try {
   const { values, positionals } = parseArgs({
     allowPositionals: true,
-    options: { config: { type: 'string' }, source: { type: 'string' }, pilot: { type: 'boolean' }, force: { type: 'boolean' }, workspaces: { type: 'string' } },
+    options: {
+      config: { type: 'string' }, source: { type: 'string' }, pilot: { type: 'boolean' }, force: { type: 'boolean' }, workspaces: { type: 'string' },
+      'use-frozen': { type: 'boolean' },
+    },
   });
   const [command, dir, ...ids] = positionals;
   if (!command || !dir) throw new Error(usage);
@@ -36,7 +41,7 @@ try {
           ...(values.workspaces ? { workspaces: values.workspaces } : {}),
         }
       : undefined;
-    await runner.prepare(expandAttempts(ids), init);
+    await runner.prepare(expandAttempts(ids), init, { useFrozen: values['use-frozen'] ?? false });
   } else if (command === 'serve') {
     if (ids.length !== 1) throw new Error('serve takes one attempt');
     const attempt = parseAttemptId(ids[0]!);

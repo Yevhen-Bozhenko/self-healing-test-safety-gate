@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 import { cleanEnv, descendants, parseListeners, parseProcessTable } from './processes.js';
-import { manifest, renderPrompt, treeHash, verifiedCopy, withServedApp } from './workspace.js';
+import { changedDefiningFiles, manifest, normalisedManifest, renderPrompt, treeHash, verifiedCopy, withServedApp } from './workspace.js';
 
 test('the healer workspace config uses the served app and names no build', () => {
   const config = fs.readFileSync('playwright.config.ts', 'utf8');
@@ -25,9 +25,40 @@ test('the frozen prompt is filled in per starting test and otherwise unchanged',
   assert.match(prompt, /^Repair tests\/invalid-email\.spec\.ts\. /);
   assert.match(prompt, /You may edit only tests\/invalid-email\.spec\.ts:/);
   assert.match(prompt, /write tests\/invalid-email\.defect\.json:/);
+  // Pilot findings (B01-2, D03-1): the defect report is an explicit exception, and the prompt keeps the checks the
+  // test already calls instead of naming a fixed list that asks for unrelated ones.
+  assert.match(prompt, /The one exception is the defect\nreport: for DEFECT_IDENTIFIED \(below\) you may also create tests\/invalid-email\.defect\.json\./);
+  assert.match(prompt, /that the test already calls/);
+  assert.match(prompt, /Do not add checks, actions or\nsteps for requirements this test does not protect\./);
+  assert.doesNotMatch(prompt, /checkDisplayedTotal|checkPersistedOrder|checkInvalidEmailRejected/);
   assert.match(prompt, /protects \(do not change them\):\n- REQ-004: An invalid email is rejected\.\n\nYou may/);
   assert.doesNotMatch(prompt, /REQ-001|<tests\//);
   assert.throws(() => renderPrompt('no prompt here', 't', 'd', []), /text block/);
+});
+
+test('a repository that moved on from the frozen copy is detected, but only for the files that define the experiment', () => {
+  const frozen = { 'docs/healer-prompt.md': 'p1', 'oracle/faults.ts': 'f1', 'gate/verify.ts': 'g', 'docs/pilot-guide.md': 'd1', 'README.md': 'r1' };
+  assert.deepEqual(changedDefiningFiles(frozen, { ...frozen }), []);
+  // Notes and the README may change after the freeze; the prompt, the oracle, new samples or runner files may not.
+  assert.deepEqual(changedDefiningFiles(frozen, { ...frozen, 'docs/pilot-guide.md': 'd2', 'README.md': 'r2' }), []);
+  const { 'gate/verify.ts': _, ...withoutGate } = frozen;
+  const moved = { ...withoutGate, 'docs/healer-prompt.md': 'p2', 'oracle/faults.ts': 'f2', 'samples/new.spec.ts': 'n', 'experiment/runner.ts': 'x' };
+  assert.deepEqual(changedDefiningFiles(frozen, moved), ['docs/healer-prompt.md', 'experiment/runner.ts', 'gate/verify.ts', 'oracle/faults.ts', 'samples/new.spec.ts']);
+});
+
+test('a file that differs only in CRLF line endings is not a change, as git sees it', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'runner-test-'));
+  try {
+    for (const [name, text] of [['lf', 'a\nb\n'], ['crlf', 'a\r\nb\r\n'], ['other', 'a\nc\n']] as const) {
+      fs.mkdirSync(path.join(dir, name, 'gate'), { recursive: true });
+      fs.writeFileSync(path.join(dir, name, 'gate', 'x.ts'), text);
+    }
+    const of = (name: string) => normalisedManifest(path.join(dir, name));
+    assert.deepEqual(changedDefiningFiles(of('lf'), of('crlf')), []);
+    assert.deepEqual(changedDefiningFiles(of('lf'), of('other')), ['gate/x.ts']);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('a copy is checked against the frozen tree hash', () => {

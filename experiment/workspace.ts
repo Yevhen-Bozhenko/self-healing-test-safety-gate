@@ -58,6 +58,43 @@ export function manifest(dir: string): Manifest {
   return Object.fromEntries(walk(dir).sort().map(file => [file, sha256(fs.readFileSync(path.join(dir, file)))]));
 }
 
+/**
+ * The files that define an experiment: the prompt, the app, the oracle, the gate, the starting tests, the samples,
+ * the runner and healer configuration, and the project configuration. Other docs may change after the freeze.
+ */
+const DEFINING = ['docs/healer-prompt.md', 'demo-app/', 'oracle/', 'gate/', 'tests/', 'samples/', 'experiment/',
+  'playwright.config.ts', 'package.json', 'package-lock.json', 'tsconfig.json', '.gitattributes'];
+const defining = (file: string): boolean => DEFINING.some(p => (p.endsWith('/') ? file.startsWith(p) : file === p));
+
+/**
+ * Hashes of `files` in `dir` with CRLF read as LF, the way git compares them (.gitattributes: eol=lf). A working
+ * tree may hold a file with CRLF that git reports as unchanged; it must not count as a change.
+ */
+export function normalisedManifest(dir: string, files: readonly string[] = walk(dir)): Manifest {
+  const hash = (file: string) => sha256(fs.readFileSync(path.join(dir, file), 'utf8').replace(/\r\n/g, '\n'));
+  return Object.fromEntries(files.filter(f => fs.existsSync(path.join(dir, f))).sort().map(f => [f, hash(f)]));
+}
+
+/** What snapshot() would freeze from the working tree now: tracked and untracked files, not ignored ones. */
+export function workingTreeManifest(repo: string): Manifest {
+  return normalisedManifest(repo, git(repo, ['ls-files', '--cached', '--others', '--exclude-standard', '-z']).split('\0').filter(Boolean));
+}
+
+/** Defining files in the working tree that differ from `commit` (changed, deleted or untracked), as git sees them. */
+export function definingChangesSince(repo: string, commit: string): string[] {
+  const listed = [
+    ...git(repo, ['diff', '--name-only', '-z', commit, '--']).split('\0'),
+    ...git(repo, ['ls-files', '--others', '--exclude-standard', '-z']).split('\0'),
+  ];
+  return [...new Set(listed.filter(Boolean).filter(defining))].sort();
+}
+
+/** Defining files that were added, removed or changed between the frozen copy and the repository (pilot finding). */
+export function changedDefiningFiles(frozen: Manifest, current: Manifest): string[] {
+  const files = new Set([...Object.keys(frozen), ...Object.keys(current)].filter(defining));
+  return [...files].filter(f => frozen[f] !== current[f]).sort();
+}
+
 export const treeHash = (files: Manifest): string => sha256(Object.entries(files).map(([f, h]) => `${h}  ${f}`).join('\n'));
 
 /** Copies the frozen copy to `to` and checks it hasn't changed. */

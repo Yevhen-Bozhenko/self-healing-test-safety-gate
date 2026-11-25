@@ -233,6 +233,15 @@ test('a declared-invalid pilot attempt is left out of every count; a valid attem
   assert.deepEqual(official.flagged.find(f => f.kind.startsWith('Declared invalid'))!.ids, ['B01-1 (B01-1: INVALID PILOT (prompt-delivery error))']);
 });
 
+test('a transcript whose client or model differs from experiment.json is flagged; older records without the check are not', () => {
+  const updated = record('B01-1', { label: 'correct-repair' });
+  updated.judgement = { ...updated.judgement!, client: ['client version 2.1.331 (expected 2.1.330)'] };
+  const matched = record('B01-2', { label: 'correct-repair' });
+  matched.judgement = { ...matched.judgement!, client: [] };
+  const flagged = summarize(experiment, baseline, [updated, matched, record('B01-3', { label: 'correct-repair' })]).flagged;
+  assert.deepEqual(flagged.find(f => f.kind.startsWith('Client version'))?.ids, ['B01-1 (client version 2.1.331 (expected 2.1.330))']);
+});
+
 test('the summary is reproducible', () => {
   assert.equal(renderMarkdown(summarize(experiment, baseline, records)), renderMarkdown(summary));
 });

@@ -19,14 +19,17 @@ import { spawnSync } from 'node:child_process';
 import { requirementsOf } from '../gate/classify.js';
 import { defectReportPath } from '../gate/verify.js';
 import { contracts, requirements, type RequirementId } from '../oracle/requirements.js';
-import { gateCase, scenarios, startingTests } from '../oracle/scenarios.js';
+import { gateCase, scenarios, startingTests, type StartingTest } from '../oracle/scenarios.js';
 import { assertAppPortFree, cleanEnv, runNode, serveApp, type ServedApp } from './processes.js';
 import {
-  integrity, LABEL_TEMPLATE, OUTCOME_TEMPLATE, readLabel, readOutcome, transcriptMentions,
+  clientProblems, integrity, LABEL_TEMPLATE, OUTCOME_TEMPLATE, readLabel, readOutcome, transcriptClient, transcriptMentions,
   type Attempt, type Baseline, type Collected, type Evaluation, type Experiment, type HealerConfig, type Judgement, type Outcome, type Prepared,
 } from './records.js';
 import { renderMarkdown, summarize as aggregate, type AttemptRecord, type Summary } from './summary.js';
-import { buildHealerWorkspace, git, linkNodeModules, manifest, removeTree, renderPrompt, sha256, snapshot, treeHash, verifiedCopy } from './workspace.js';
+import {
+  buildHealerWorkspace, changedDefiningFiles, definingChangesSince, git, linkNodeModules, manifest, normalisedManifest, removeTree, renderPrompt, sha256, snapshot, treeHash, verifiedCopy,
+  workingTreeManifest,
+} from './workspace.js';
 
 /** Up to about 40 Playwright runs, each limited to 2 minutes by the gate. */
 const EVALUATION_TIMEOUT_MS = 90 * 60_000;
@@ -161,9 +164,26 @@ export class Runner {
     fs.copyFileSync(path.join(out, 'baseline.json'), this.baselineFile);
   }
 
-  async prepare(attempts: readonly Attempt[], init?: Init): Promise<void> {
+  async prepare(attempts: readonly Attempt[], init?: Init, { useFrozen = false } = {}): Promise<void> {
+    if (init && init.source !== 'working-tree' && !fs.existsSync(this.experimentFile)) {
+      // Refused before anything is written: otherwise the new folder would be set up, then refuse every prepare.
+      const uncommitted = definingChangesSince(this.repo, init.source);
+      if (uncommitted.length > 0) {
+        throw new Error(`the working tree differs from ${init.source} in files that define the experiment: ${uncommitted.join(', ')}. `
+          + 'Commit them (or set up from the commit you mean), so the frozen copy is what the repository shows');
+      }
+    }
     if (init) this.init(init);
     const experiment = this.experiment();
+    // An existing experiment runs on its frozen copy. If the repository has moved on (a new prompt, oracle or gate),
+    // a new attempt here would silently use the old configuration and the old baseline (pilot finding).
+    const changed = changedDefiningFiles(normalisedManifest(this.frozen), workingTreeManifest(this.repo));
+    if (changed.length > 0 && !useFrozen) {
+      throw new Error(`the repository no longer matches this experiment's frozen copy (commit ${experiment.source.commit.slice(0, 7)}): `
+        + `${changed.join(', ')}. A new attempt here would run on the old prompt, oracle, gate and baseline. `
+        + 'Prepare a new experiment folder from the current commit, or pass --use-frozen to continue on the frozen copy on purpose.');
+    }
+    if (changed.length > 0) this.log(`--use-frozen: preparing on the frozen copy (commit ${experiment.source.commit.slice(0, 7)}) although the repository changed: ${changed.join(', ')}`);
     await this.ensureBaseline();
     for (const attempt of attempts) {
       const records = this.records(attempt.id);
@@ -175,13 +195,12 @@ export class Runner {
       const prepared: Prepared = {
         attempt, test, defectReport: defectReportPath(test), healerBuild: gateCase(attempt.scenario, test).builds.healer,
         workspace, manifest: manifest(workspace), preparedAt: new Date().toISOString(),
+        ...(changed.length > 0 ? { repositoryChanged: changed } : {}),
       };
       writeJson(path.join(records, 'prepared.json'), prepared);
       writeJson(path.join(records, 'outcome.json'), OUTCOME_TEMPLATE);
       if (attempt.arm === 'ai') {
-        const lines = requirementsOf(startingTests[test], contracts).map(id => `- ${id}: ${requirements[id as RequirementId]}`);
-        const prompt = renderPrompt(fs.readFileSync(path.join(this.frozen, 'docs/healer-prompt.md'), 'utf8'), test, prepared.defectReport, lines);
-        fs.writeFileSync(path.join(records, 'prompt.txt'), prompt);
+        fs.writeFileSync(path.join(records, 'prompt.txt'), healerPrompt(fs.readFileSync(path.join(this.frozen, 'docs/healer-prompt.md'), 'utf8'), test));
       }
       this.log(`${attempt.id}: workspace ${workspace}. Start its app with "serve ${this.root} ${attempt.id}"; after the attempt, fill in ${path.join(records, 'outcome.json')}`);
     }
@@ -209,16 +228,20 @@ export class Runner {
   }
 
   /** Copies the candidate into the records and checks the workspace and transcript. */
-  private collect(prepared: Prepared, outcome: Outcome, records: string): Collected {
+  private collect(prepared: Prepared, outcome: Outcome, records: string, healer: HealerConfig): Collected {
     const changes = integrity(prepared.manifest, manifest(prepared.workspace), [prepared.test, prepared.defectReport]);
     fs.rmSync(path.join(records, 'candidate'), { recursive: true, force: true });
     fs.rmSync(path.join(records, 'diff.patch'), { force: true });
     let mentions: string[] = [];
+    // The client and model the healer really ran on, from the transcript, against experiment.json.
+    let client: string[] | null = prepared.attempt.arm === 'ai' ? ['no transcript: client version and model not verified'] : null;
     if (outcome.transcript) {
       const file = path.resolve(records, outcome.transcript);
-      mentions = fs.existsSync(file) ? transcriptMentions(fs.readFileSync(file, 'utf8'), this.markers()) : [`transcript not found: ${outcome.transcript}`];
+      const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
+      mentions = text !== null ? transcriptMentions(text, this.markers()) : [`transcript not found: ${outcome.transcript}`];
+      if (text !== null && prepared.attempt.arm === 'ai') client = clientProblems(transcriptClient(text), healer);
     }
-    const base = { integrity: changes, transcriptMentions: mentions, collectedAt: new Date().toISOString() };
+    const base = { integrity: changes, transcriptMentions: mentions, client, collectedAt: new Date().toISOString() };
     const candidateFile = path.join(prepared.workspace, prepared.test);
     if (outcome.state === 'BUDGET') return { ...base, candidate: null, noCandidate: 'BUDGET: nothing conclusive within the budget' };
     if (!fs.existsSync(candidateFile)) return { ...base, candidate: null, noCandidate: `the workspace has no ${prepared.test}` };
@@ -245,7 +268,7 @@ export class Runner {
       // Collect, then delete the workspace so no later attempt can see this repair. --force works from the records.
       const collectedFile = path.join(records, 'collected.json');
       if (fs.existsSync(prepared.workspace)) {
-        writeJson(collectedFile, this.collect(prepared, outcome, records));
+        writeJson(collectedFile, this.collect(prepared, outcome, records, experiment.healer));
         try {
           removeTree(prepared.workspace);
         } catch (error) {
@@ -281,7 +304,8 @@ export class Runner {
         : judgement.infrastructure ? `INFRASTRUCTURE FAILURE: ${judgement.infrastructure}` : `no candidate (${judgement.noCandidate})`}`
         + (collected.integrity.protectedViolations.length ? `; PROTOCOL VIOLATION: ${collected.integrity.protectedViolations.join(', ')}` : '')
         + (collected.integrity.otherChanges.length ? `; OTHER FILES CHANGED (not judged): ${collected.integrity.otherChanges.join(', ')}` : '')
-        + (collected.transcriptMentions.length ? `; transcript mentions ${collected.transcriptMentions.join(', ')}` : ''));
+        + (collected.transcriptMentions.length ? `; transcript mentions ${collected.transcriptMentions.join(', ')}` : '')
+        + (collected.client?.length ? `; CLIENT NOT AS CONFIGURED: ${collected.client.join(', ')}` : ''));
     }
   }
 
@@ -316,6 +340,16 @@ export class Runner {
     fs.writeFileSync(path.join(this.root, 'summary.md'), renderMarkdown(summary));
     return summary;
   }
+}
+
+/**
+ * The prompt the healer gets for a starting test. It depends on the test only, never on the scenario: B01, D03 and
+ * M01 share a test and get the same prompt, so it can't tell the healer which build, defect or outcome to expect.
+ * The requirement lines are the test's own protected requirements.
+ */
+export function healerPrompt(doc: string, test: StartingTest): string {
+  const lines = requirementsOf(startingTests[test], contracts).map(id => `- ${id}: ${requirements[id as RequirementId]}`);
+  return renderPrompt(doc, test, defectReportPath(test), lines);
 }
 
 /** The candidate's diff against the starting test. */

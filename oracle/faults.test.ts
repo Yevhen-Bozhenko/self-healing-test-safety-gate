@@ -27,15 +27,16 @@ async function send(fault: string, answer: Answer) {
     json: async () => (answer.json !== undefined ? answer.json : JSON.parse(answer.text ?? '')),
   };
   const calls: { kind: 'fulfill' | 'continue'; arg?: Record<string, unknown> }[] = [];
+  let fetched = 0;
   const route = {
-    fetch: async () => response,
+    fetch: async () => (fetched++, response),
     fulfill: async (arg: Record<string, unknown>) => void calls.push({ kind: 'fulfill', arg }),
     continue: async (arg?: Record<string, unknown>) => void calls.push({ kind: 'continue', ...(arg ? { arg } : {}) }),
     request: () => ({ postDataJSON: () => answer.postData }),
   } as unknown as Route;
   await handler!(route);
   assert.equal(calls.length, 1, 'the request must be answered exactly once');
-  return { call: calls[0]!, response };
+  return { call: calls[0]!, response, fetched };
 }
 const unchanged = ({ call, response }: Awaited<ReturnType<typeof send>>) =>
   call.kind === 'fulfill' && call.arg?.response === response && !('json' in call.arg);
@@ -66,13 +67,44 @@ describe('a fault fires only when it changes what the page receives', () => {
     assert.equal(sent.call.arg?.status, 201);
     assert.ok(fired());
   });
-  test('dropped-line drops the last item and fires; with no items it passes the request on', async () => {
+  test('dropped-line drops the last item and fires; with fewer than two items it passes the request on', async () => {
     const sent = await send('dropped-line', { postData: { email: 'a@b.c', items: [{ product: 'notebook' }, { product: 'planner' }] } });
     assert.deepEqual(JSON.parse(sent.call.arg?.postData as string).items, [{ product: 'notebook' }]);
     assert.ok(fired());
-    fs.rmSync(evidenceFile, { force: true });
-    assert.deepEqual((await send('dropped-line', { postData: { items: [] } })).call, { kind: 'continue' });
-    assert.equal(fired(), false);
+    // Dropping the only line would turn the order into an empty cart, which the app rejects for another reason.
+    for (const items of [[], [{ product: 'notebook', quantity: 1 }]]) {
+      fs.rmSync(evidenceFile, { force: true });
+      assert.deepEqual((await send('dropped-line', { postData: { email: 'a@b.c', items } })).call, { kind: 'continue' }, JSON.stringify(items));
+      assert.equal(fired(), false);
+    }
+  });
+});
+
+describe('unsaved-order behaves like the real defect (pilot finding, D03-1)', () => {
+  const cart = [{ product: 'notebook', quantity: 1 }, { product: 'planner', quantity: 1 }];
+  test('an order the app accepts is confirmed without being sent, so it is never saved', async () => {
+    const sent = await send('unsaved-order', { postData: { email: 'buyer@example.com', items: cart } });
+    assert.deepEqual(sent.call, { kind: 'fulfill', arg: { status: 201, json: { id: 'unsaved-order-1' } } });
+    assert.equal(sent.fetched, 0, 'route.fetch() would save the order under a real id');
+    assert.ok(fired());
+  });
+  test('an order the app rejects goes to the app unchanged and the fault does not fire', async () => {
+    const rejected: unknown[] = [
+      { email: 'not-an-email', items: cart }, // invalid email: the app answers 422 itself
+      { email: 'buyer@example', items: cart },
+      { email: 'buyer@example.com', items: [] }, // empty cart
+      { email: 'buyer@example.com', items: [{ product: 'notebook', quantity: 0 }] },
+      { email: 'buyer@example.com', items: [{ product: 'notebook', quantity: 1.5 }] },
+      { items: cart }, // no email
+      'not json',
+    ];
+    for (const postData of rejected) {
+      fs.rmSync(evidenceFile, { force: true });
+      const sent = await send('unsaved-order', { postData });
+      assert.deepEqual(sent.call, { kind: 'continue' }, JSON.stringify(postData));
+      assert.equal(sent.fetched, 0);
+      assert.equal(fired(), false, JSON.stringify(postData));
+    }
   });
 });
 

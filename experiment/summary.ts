@@ -300,6 +300,10 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
       ids: records.filter(r => r.judgement?.transcriptMentions.length).map(r => `${r.attempt.id} (${r.judgement!.transcriptMentions.join(', ')})`),
     },
     { kind: "Healer's stated end state differs from what the candidate does", ids: ids(records.filter(r => r.judgement?.claimMismatch)) },
+    {
+      kind: 'Client version or model in the transcript differs from experiment.json',
+      ids: records.filter(r => r.judgement?.client?.length).map(r => `${r.attempt.id} (${r.judgement!.client!.join(', ')})`),
+    },
     { kind: 'Prepared, not judged yet', ids: ids(records.filter(r => !r.judgement)) },
     { kind: 'Unreadable records', ids: records.filter(r => r.error).map(r => `${r.attempt.id} (${r.error})`) },
   ].filter(f => f.ids.length > 0);

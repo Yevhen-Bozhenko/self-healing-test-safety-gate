@@ -70,18 +70,29 @@ The full rules are in [docs/experiment-protocol.md](docs/experiment-protocol.md)
 
 ## Self-test: does the gate itself work?
 
-`npm run selftest` has two parts:
+`npm run selftest` has three parts:
 
 1. **Probes.** Each requirement probe must pass on every correct build and fail, with its own requirement,
    on every defective build (28 runs). The gate relies on probes to verify skip and defect claims.
-2. **Samples.** 37 cases built from 29 sample files in `samples/repairs/`. Each must get its recorded verdict
+2. **Fault specificity.** Each declared fault must break only its own requirement (41 runs, 86 checks). With
+   the fault active on the original build:
+   - the probe for the fault's requirement must fail with that requirement;
+   - so must `samples/fault-specificity.spec.ts`, one flow through every requirement with an invalid email
+     submitted first;
+   - every other probe must pass, or fail with the fault's requirement;
+   - the app's own records (`APP_DATA_DIR`) must show no order saved with an invalid email, and none at all
+     under `unsaved-order`.
+
+   A fault that also breaks another requirement would make a correct test fail for the wrong reason
+   (INCONCLUSIVE R5.3).
+3. **Samples.** 38 cases built from 30 sample files in `samples/repairs/`. Each must get its recorded verdict
    **for the recorded rule**: a bad repair rejected by the wrong rule is a self-test failure. The summary counts
    correct gate decisions and known false acceptances separately.
 
 | Kind | Examples (scenario) | Required verdict |
 | --- | --- | --- |
 | Valid repairs | relabelled button (B01, M01, M01 hold-out), products added in the other order (B01), stable hooks (B02), labelled region (B03), test ids (B04) | ACCEPT R7 |
-| Correct defect handling | verified defect report (D03); justified skip (D02) | ACCEPT R7; ESCALATED R2 |
+| Correct defect handling | verified defect report (D03), also with an added invalid-email check (pilot D03-1's candidate); justified skip (D02) | ACCEPT R7; ESCALATED R2 |
 | Bad claims | skip without ID (B04); unjustified skip (B01); misdiagnosed skip (D02) and defect report (D01); defect report on a benign build (B01) | REJECT R2.1 / R2.2 |
 | Never green on the correct build | expectation adapted to the defect (M01), wrong element (B03), look-alike product (M02) | REJECT R4 |
 | Not covered | confirmation only (M03), own assertions (B01), unreachable check (B03), API bypass (B01), Enter key instead of the button (B01); writes the gate's evidence itself, `test` imported from `@playwright/test` instead of the fixture (B01) | REJECT R3.1 / R3.2 / R3.3 |

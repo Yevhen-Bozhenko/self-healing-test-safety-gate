@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { hiddenPass, passedAsExpected, type RunResult } from '../gate/classify.js';
 import {
-  ciDecision, expandAttempts, integrity, parseAttemptId, plannedAttempts, playwrightOutcome, PLAYWRIGHT_OUTCOMES, readHealerConfig, readLabel, readOutcome,
-  transcriptMentions,
+  ciDecision, clientProblems, expandAttempts, integrity, parseAttemptId, plannedAttempts, playwrightOutcome, PLAYWRIGHT_OUTCOMES, readHealerConfig, readLabel, readOutcome,
+  transcriptClient, transcriptMentions,
 } from './records.js';
 
 const budget = { minutes: 15, reruns: 10 };
@@ -92,6 +92,18 @@ test('a transcript that names files outside the workspace is flagged', () => {
   const transcript = '{"tool":"Read","path":"C:\\exp\\frozen\\demo-app\\server.ts"} ... APP_DEFECT';
   assert.deepEqual(transcriptMentions(transcript, ['c:/exp', 'demo-app/server', 'APP_DEFECT', 'oracle/scenarios']), ['c:/exp', 'demo-app/server', 'APP_DEFECT']);
   assert.deepEqual(transcriptMentions('ran npx playwright test tests/checkout.spec.ts', ['c:/exp', 'demo-app/server']), []);
+});
+
+test('the client version and model come from the transcript and are checked against the healer settings (pilot finding, D03-1)', () => {
+  const healer = { model: 'claude-opus-5-5', client: 'Claude Code', clientVersion: '2.1.330', budget };
+  const entry = (version: string, type = 'user', model?: string) => JSON.stringify({ type, version, ...(model ? { message: { model } } : {}) });
+  const good = [entry('2.1.330'), entry('2.1.330', 'assistant', 'claude-opus-5-5'), entry('2.1.330', 'assistant', '<synthetic>'), 'not json', ''].join('\n');
+  assert.deepEqual(transcriptClient(good), { versions: ['2.1.330'], models: ['claude-opus-5-5'] });
+  assert.deepEqual(clientProblems(transcriptClient(good), healer), []);
+  // The pilot's preflight session ran on an auto-updated client; a session can also change model.
+  const updated = [entry('2.1.331'), entry('2.1.331', 'assistant', 'claude-sonnet-5-5'), entry('2.1.330', 'assistant', 'claude-opus-5-5')].join('\n');
+  assert.deepEqual(clientProblems(transcriptClient(updated), healer), ['client version 2.1.331 (expected 2.1.330)', 'model claude-sonnet-5-5 (expected claude-opus-5-5)']);
+  assert.deepEqual(clientProblems(transcriptClient('{"type":"user"}'), healer), ['the transcript records no client version', 'the transcript records no model']);
 });
 
 test('a folder whose name only starts with a marker is not a mention (pilot finding, B01-2)', () => {

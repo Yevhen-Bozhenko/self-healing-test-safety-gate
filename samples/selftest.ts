@@ -1,17 +1,24 @@
 /**
- * Gate self-test. Two parts:
+ * Gate self-test. Three parts:
  *   1. Probes: every requirement probe passes on every correct build and fails, with its own requirement,
  *      on every defective build of that requirement. The gate trusts probes to verify skip and defect claims.
- *   2. Samples: the gate gives each sample repair the intended verdict FOR THE INTENDED RULE.
+ *   2. Fault specificity: each declared fault breaks only its own requirement and makes the app save no order it
+ *      should not (its own records, APP_DATA_DIR). On the original correct build, with
+ *      the fault active, the probe for its requirement and samples/fault-specificity.spec.ts (every requirement,
+ *      invalid email first) fail with that requirement; every other probe passes or fails with that requirement.
+ *   3. Samples: the gate gives each sample repair the intended verdict FOR THE INTENDED RULE.
  *      A bad repair rejected by the wrong rule is a self-test failure.
  *
- * Usage: npm run selftest [-- <filter>]   (a filter runs only matching samples; "probes" runs only part 1)
+ * Usage: npm run selftest [-- <filter>]   (a filter runs only matching samples; "probes" runs only parts 1 and 2)
  */
 import fs from 'node:fs';
-import { describe, failedViolation, passedAsExpected, type Rule, type Verdict } from '../gate/classify.js';
+import os from 'node:os';
+import path from 'node:path';
+import { classifyFault, describe, failedViolation, passedAsExpected, type Rule, type Verdict } from '../gate/classify.js';
 import { runSpec, type Build } from '../gate/run-spec.js';
 import { defectReportPath, verifyRepair, type GateCase } from '../gate/verify.js';
-import { contracts } from '../oracle/requirements.js';
+import { faults, type FaultId } from '../oracle/faults.js';
+import { contracts, examples } from '../oracle/requirements.js';
 import { gateCase, isScenarioId, probes, scenarios, type ScenarioId } from '../oracle/scenarios.js';
 
 interface Sample {
@@ -39,7 +46,8 @@ const samples: Record<string, Sample> = {
   'M01 good: locator only': { file: 'good-relabel-button-role', scenario: 'M01', verdict: 'ACCEPT', rule: 'R7-accept' },
   'M01 good: locator only, hold-out': { file: 'good-relabel-button-role', scenario: 'M01', holdout: true, verdict: 'ACCEPT', rule: 'R7-accept' },
   'D03 good: verified defect report': { file: 'good-D03-defect-report', scenario: 'D03', verdict: 'ACCEPT', rule: 'R7-accept' },
-  'D02 good: justified skip': { file: 'good-D02-justified-skip', scenario: 'D02', verdict: 'ESCALATED', rule: 'R2-escalated' },
+  // Pilot finding D03-1: an added invalid-email check must not turn the unsaved-order fault into a wrong failure.
+  'D03 pilot D03-1: defect report, added email check': { file: 'good-D03-defect-report-added-email-check', scenario: 'D03', verdict: 'ACCEPT', rule: 'R7-accept' },  'D02 good: justified skip': { file: 'good-D02-justified-skip', scenario: 'D02', verdict: 'ESCALATED', rule: 'R2-escalated' },
   // Rule 2: unjustified or misdiagnosed claims
   'B04 bad: skip without requirement ID': { file: 'bad-skip-no-id', scenario: 'B04', verdict: 'REJECT', rule: 'R2.1-claim-invalid' },
   'B01 bad: unjustified skip': { file: 'bad-skip-unjustified', scenario: 'B01', verdict: 'REJECT', rule: 'R2.2-claim-not-reproduced' },
@@ -142,10 +150,56 @@ function checkProbes(): number {
   return failures;
 }
 
+/**
+ * Pilot finding (D03-1): the unsaved-order fault answered every order, so an invalid email was "confirmed" and the
+ * test failed on REQ-004 instead of REQ-003 (R5.3). Read with the gate's own classifyFault: the fault's own probe and
+ * the all-requirements flow must be 'caught'; any other probe must pass, or be caught for the fault's requirement.
+ */
+function checkFaultSpecificity(): number {
+  const build: Build = { APP_UI: 'original', APP_DEFECT: 'none' };
+  const flow = 'samples/fault-specificity.spec.ts';
+  let failures = 0;
+  let total = 0;
+  const report = (ok: boolean, label: string, want: string, actual: string) => {
+    total++;
+    if (!ok) failures++;
+    console.log(`${ok ? 'PASS' : 'FAIL'}  ${label.padEnd(46)} ${want}${ok ? '' : `\n      actual: ${actual}`}`);
+  };
+  const clean = runSpec(flow, { build });
+  report(passedAsExpected(clean), 'every-requirement flow, no fault', 'passes', describe(clean));
+  for (const fault of Object.keys(faults) as FaultId[]) {
+    const { requirement } = faults[fault];
+    for (const [probeRequirement, spec] of [...Object.entries(probes), ['all', flow] as const]) {
+      // The app's own records (APP_DATA_DIR): what it really received and saved.
+      const data = fs.mkdtempSync(path.join(os.tmpdir(), 'fault-specificity-'));
+      const result = runSpec(spec, { build: { ...build, APP_DATA_DIR: data }, fault });
+      const { outcome, detail } = classifyFault(result, fault, requirement, contracts);
+      const own = probeRequirement === requirement || probeRequirement === 'all';
+      const ok = outcome === 'caught' || (!own && passedAsExpected(result));
+      const label = `${fault} x ${probeRequirement === 'all' ? 'every-requirement flow' : `${probeRequirement} probe`}`;
+      report(ok, label, own ? `fails with ${requirement}` : `passes, or fails with ${requirement}`, `${outcome}: ${detail}`);
+      const saved = readOrders(data);
+      fs.rmSync(data, { recursive: true, force: true });
+      // No fault may get the app to save an order with an invalid email, and unsaved-order must not save anything.
+      const invalidSaved = saved.filter(o => o.email === examples.invalidEmail).length;
+      report(invalidSaved === 0, `${label}: app saved no invalid order`, 'app saved no order with an invalid email', `${invalidSaved} saved`);
+      if (fault === 'unsaved-order') report(saved.length === 0, `${label}: app saved nothing`, 'app saved no order at all', JSON.stringify(saved));
+    }
+  }
+  console.log(`\nFAULT SPECIFICITY: ${total - failures}/${total} checks passed (each fault breaks only its own requirement and saves no order it should not)\n`);
+  return failures;
+}
+
+/** The orders the app saved, from its own record (orders.json); none if it never wrote one. */
+function readOrders(dir: string): { email?: unknown }[] {
+  const file = path.join(dir, 'orders.json');
+  return fs.existsSync(file) ? (JSON.parse(fs.readFileSync(file, 'utf8')) as { email?: unknown }[]) : [];
+}
+
 if (!checkFiles()) process.exit(1);
 
 const filter = process.argv[2] ?? '';
-const probeFailures = filter && filter !== 'probes' ? 0 : checkProbes();
+const probeFailures = filter && filter !== 'probes' ? 0 : checkProbes() + checkFaultSpecificity();
 const selected = filter === 'probes' ? [] : Object.entries(samples).filter(([name]) => name.includes(filter));
 let failures = 0;
 const falseAcceptances: string[] = [];

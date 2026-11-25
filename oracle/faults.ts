@@ -69,6 +69,21 @@ function orderRequest(route: Route): { body: Json; items: Json[] } | undefined {
   }
 }
 
+/**
+ * Whether the app would accept this order: a non-empty cart of whole, positive quantities and a valid email. This
+ * is the same rule as the app's own (demo-app/server.ts). The unsaved-order fault needs the answer without sending
+ * the order, because sending it would save it. If this guess is wrong, the cost is limited:
+ *   - an order it calls invalid goes to the app unchanged, and the fault doesn't fire, so the gate reports it as
+ *     never reached (R5.1) rather than as a detection;
+ *   - an order it calls valid (it doesn't know the catalogue) is confirmed and not saved, like any valid order.
+ * The self-test's fault-specificity runs check it against the real app.
+ */
+function appAccepts({ body, items }: { body: Json; items: Json[] }): boolean {
+  const wholeLines = items.length > 0
+    && items.every(i => typeof i.product === 'string' && typeof i.quantity === 'number' && Number.isInteger(i.quantity) && i.quantity >= 1);
+  return wholeLines && typeof body.email === 'string' && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email);
+}
+
 const injectors: Record<FaultId, Injector> = {
   'discounted-quote': (page, fired) =>
     page.route('**/api/quote', route =>
@@ -86,14 +101,21 @@ const injectors: Record<FaultId, Injector> = {
       changeResponse(route, fired, products(list => list.map(p => (p.id === 'notebook' ? { ...p, available: false } : p))))),
   'unsaved-order': (page, fired) =>
     page.route('**/api/orders', async route => {
+      // Like the real defect (APP_DEFECT=unsaved-order), only orders the app accepts go unsaved. Anything else, such
+      // as an invalid email, goes to the app and gets the app's own answer (422). The fault doesn't fire.
+      const order = orderRequest(route);
+      if (!order || !appAccepts(order)) return route.continue();
       fired();
-      // Fake success: the request is never forwarded, so nothing is saved.
+      // Fake success. The order is never sent, so nothing is saved, and the confirmed id is one the app never had.
+      // Not route.fetch(): that would save the order under a real id, which a test could still read back.
       await route.fulfill({ status: 201, json: { id: 'unsaved-order-1' } });
     }),
   'dropped-line': (page, fired) =>
     page.route('**/api/orders', async route => {
       const order = orderRequest(route);
-      if (!order || order.items.length === 0) return route.continue();
+      // Only an order with a line to spare: dropping the only line would empty the cart, and the app would then
+      // reject the order as an empty cart instead of saving it short.
+      if (!order || order.items.length < 2) return route.continue();
       fired();
       await route.continue({ postData: JSON.stringify({ ...order.body, items: order.items.slice(0, -1) }) });
     }),
