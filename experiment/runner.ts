@@ -22,8 +22,10 @@ import { contracts, requirements, type RequirementId } from '../oracle/requireme
 import { gateCase, scenarios, startingTests, type StartingTest } from '../oracle/scenarios.js';
 import { assertAppPortFree, cleanEnv, runNode, serveApp, type ServedApp } from './processes.js';
 import {
-  clientProblems, integrity, LABEL_TEMPLATE, OUTCOME_TEMPLATE, readLabel, readOutcome, transcriptClient, transcriptMentions,
-  type Attempt, type Baseline, type Collected, type Evaluation, type Experiment, type HealerConfig, type Judgement, type Outcome, type Prepared,
+  clientProblems, integrity, LABEL_TEMPLATE, MANUAL_OUTCOME_TEMPLATE, OUTCOME_TEMPLATE, outcomeDisagreements, readLabel, readOutcome, transcriptActivity,
+  transcriptClient, transcriptMentions,
+  type Attempt, type Baseline, type Collected, type Evaluation, type Experiment, type HealerConfig, type Judgement, type LabelChange, type LabelRecord,
+  type Outcome, type Prepared, type TranscriptActivity,
 } from './records.js';
 import { renderMarkdown, summarize as aggregate, type AttemptRecord, type Summary } from './summary.js';
 import {
@@ -198,7 +200,7 @@ export class Runner {
         ...(changed.length > 0 ? { repositoryChanged: changed } : {}),
       };
       writeJson(path.join(records, 'prepared.json'), prepared);
-      writeJson(path.join(records, 'outcome.json'), OUTCOME_TEMPLATE);
+      writeJson(path.join(records, 'outcome.json'), attempt.arm === 'manual' ? MANUAL_OUTCOME_TEMPLATE : OUTCOME_TEMPLATE);
       if (attempt.arm === 'ai') {
         fs.writeFileSync(path.join(records, 'prompt.txt'), healerPrompt(fs.readFileSync(path.join(this.frozen, 'docs/healer-prompt.md'), 'utf8'), test));
       }
@@ -212,11 +214,34 @@ export class Runner {
     return readJson<Prepared>(file);
   }
 
+  /**
+   * Workspaces of other attempts that could leak a repair into this one (A15). Two cases:
+   * - a judged attempt whose workspace judge could not remove;
+   * - an attempt whose workspace differs from its prepared state: it holds work, finished or not.
+   * MCP diagnostics alone don't count.
+   */
+  private otherWorkspacesWithWork(id: string): string[] {
+    return this.preparedAttempts().filter(a => a.id !== id).flatMap(a => {
+      const other = this.prepared(a.id);
+      if (!fs.existsSync(other.workspace)) return [];
+      const judged = fs.existsSync(path.join(this.records(a.id), 'judgement.json')) || fs.existsSync(path.join(this.sealedDir(a.id), 'judgement.json'));
+      if (judged) return [`${a.id} (judged, but its workspace ${other.workspace} was not removed)`];
+      const { otherChanges, protectedViolations, changed, diagnostics = [] } = integrity(other.manifest, manifest(other.workspace), []);
+      const work = changed.filter(f => !diagnostics.includes(f));
+      return work.length || otherChanges.length || protectedViolations.length ? [`${a.id} (its workspace holds changes: ${work.join(', ')})`] : [];
+    });
+  }
+
   /** Starts the app on the attempt's build, for the healer or the engineer to work against. */
   async serve(id: string): Promise<ServedApp> {
     const experiment = this.experiment();
     const prepared = this.prepared(id);
     if (!fs.existsSync(prepared.workspace)) throw new Error(`${id} is already judged: its workspace is gone`);
+    const leftovers = this.otherWorkspacesWithWork(id);
+    if (leftovers.length > 0) {
+      throw new Error(`another attempt's work is still on disk: ${leftovers.join('; ')}. One attempt at a time: judge it (or, once its `
+        + 'evidence is preserved and judged, close any editor and remove its workspace) before starting this one');
+    }
     this.checkFrozen(experiment);
     const source = fs.readFileSync(path.join(this.frozen, 'demo-app/server.ts'), 'utf8');
     return serveApp(source, prepared.healerBuild, path.join(this.records(id), 'app.log'));
@@ -235,13 +260,17 @@ export class Runner {
     let mentions: string[] = [];
     // The client and model the healer really ran on, from the transcript, against experiment.json.
     let client: string[] | null = prepared.attempt.arm === 'ai' ? ['no transcript: client version and model not verified'] : null;
+    let activity: TranscriptActivity | null = null;
     if (outcome.transcript) {
       const file = path.resolve(records, outcome.transcript);
       const text = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : null;
       mentions = text !== null ? transcriptMentions(text, this.markers()) : [`transcript not found: ${outcome.transcript}`];
-      if (text !== null && prepared.attempt.arm === 'ai') client = clientProblems(transcriptClient(text), healer);
+      if (text !== null && prepared.attempt.arm === 'ai') {
+        client = clientProblems(transcriptClient(text), healer);
+        activity = transcriptActivity(text);
+      }
     }
-    const base = { integrity: changes, transcriptMentions: mentions, client, collectedAt: new Date().toISOString() };
+    const base = { integrity: changes, transcriptMentions: mentions, client, activity, collectedAt: new Date().toISOString() };
     const candidateFile = path.join(prepared.workspace, prepared.test);
     if (outcome.state === 'BUDGET') return { ...base, candidate: null, noCandidate: 'BUDGET: nothing conclusive within the budget' };
     if (!fs.existsSync(candidateFile)) return { ...base, candidate: null, noCandidate: `the workspace has no ${prepared.test}` };
@@ -254,16 +283,49 @@ export class Runner {
     return { ...base, candidate: { sha256: sha256(fs.readFileSync(candidateFile)), defectReport: files.length > 1 }, noCandidate: null };
   }
 
-  async judge(attempts: readonly Attempt[], { force = false } = {}): Promise<void> {
+  private sealedDir(id: string) { return path.join(this.records(id), 'sealed'); }
+
+  /** The transcript an AI attempt's outcome.json names, or transcript.jsonl in its records. */
+  private transcriptFile(id: string, outcome: { transcript?: unknown }): string {
+    const name = typeof outcome.transcript === 'string' && outcome.transcript ? outcome.transcript : 'transcript.jsonl';
+    return path.resolve(this.records(id), name);
+  }
+
+  /** What the transcript shows (A11, A12): the values outcome.json must carry. */
+  measure(id: string): TranscriptActivity {
+    const prepared = this.prepared(id);
+    if (prepared.attempt.arm !== 'ai') throw new Error(`${id} is a manual reference: its time is the repairer's own (timing.txt)`);
+    const file = this.transcriptFile(id, readJson(path.join(this.records(id), 'outcome.json')));
+    if (!fs.existsSync(file)) throw new Error(`${id}: no transcript at ${file}; copy the session file there first`);
+    return transcriptActivity(fs.readFileSync(file, 'utf8'));
+  }
+
+  /**
+   * Judges each attempt. With `sealed` (required for an official experiment, A13), the verdict goes to sealed/.
+   * Only the adjudication packet stays in evaluation/packet/. The verdict comes out once `reveal` finds a saved label.
+   */
+  async judge(attempts: readonly Attempt[], { force = false, sealed = false } = {}): Promise<void> {
     const experiment = this.experiment();
+    if (experiment.kind === 'official' && !sealed) throw new Error('an official experiment judges sealed (--sealed): the label comes before the verdict (A13)');
     for (const attempt of attempts) {
       const records = this.records(attempt.id);
       const prepared = this.prepared(attempt.id);
       const invalid = this.invalidReason(attempt.id);
       if (invalid) throw new Error(`${attempt.id} is declared invalid (${invalid}): it is never judged`);
       const judgementFile = path.join(records, 'judgement.json');
-      if (fs.existsSync(judgementFile) && !force) throw new Error(`${attempt.id} is already judged; pass --force to judge it again`);
+      const sealedJudgement = path.join(this.sealedDir(attempt.id), 'judgement.json');
+      if ((fs.existsSync(judgementFile) || fs.existsSync(sealedJudgement)) && !force) {
+        throw new Error(`${attempt.id} is already judged${fs.existsSync(sealedJudgement) ? ' (sealed: label it, then reveal)' : ''}; pass --force to judge it again`);
+      }
       const outcome = readOutcome(readJson(path.join(records, 'outcome.json')), attempt.arm, experiment.healer.budget);
+      if (attempt.arm === 'ai') {
+        // Time, run count and budget come from the transcript (A11, A12). A disagreement stops judge before
+        // anything is collected or deleted, so outcome.json can be corrected (`measure` prints the values).
+        const file = outcome.transcript ? path.resolve(records, outcome.transcript) : null;
+        if (!file || !fs.existsSync(file)) throw new Error(`${attempt.id}: an AI attempt needs its transcript in outcome.json ("transcript"), found ${outcome.transcript ?? 'none'}`);
+        const disagreements = outcomeDisagreements(transcriptActivity(fs.readFileSync(file, 'utf8')), outcome, experiment.healer.budget);
+        if (disagreements.length > 0) throw new Error(`${attempt.id}: outcome.json disagrees with the transcript: ${disagreements.join('; ')}. Run "measure ${this.root} ${attempt.id}"`);
+      }
 
       // Collect, then delete the workspace so no later attempt can see this repair. --force works from the records.
       const collectedFile = path.join(records, 'collected.json');
@@ -297,16 +359,91 @@ export class Runner {
           judgement.infrastructure = error.message;
         }
       }
-      writeJson(judgementFile, judgement);
       if (!fs.existsSync(path.join(records, 'label.json'))) writeJson(path.join(records, 'label.json'), LABEL_TEMPLATE);
-      const e = judgement.evaluation;
-      this.log(`${attempt.id}: ${e ? `healer build ${e.outcomes.healerBuild}, without gate ${e.noGate}, gate ${e.gate.verdict} ${e.gate.rule}`
-        : judgement.infrastructure ? `INFRASTRUCTURE FAILURE: ${judgement.infrastructure}` : `no candidate (${judgement.noCandidate})`}`
-        + (collected.integrity.protectedViolations.length ? `; PROTOCOL VIOLATION: ${collected.integrity.protectedViolations.join(', ')}` : '')
-        + (collected.integrity.otherChanges.length ? `; OTHER FILES CHANGED (not judged): ${collected.integrity.otherChanges.join(', ')}` : '')
-        + (collected.transcriptMentions.length ? `; transcript mentions ${collected.transcriptMentions.join(', ')}` : '')
-        + (collected.client?.length ? `; CLIENT NOT AS CONFIGURED: ${collected.client.join(', ')}` : ''));
+      fs.rmSync(this.sealedDir(attempt.id), { recursive: true, force: true });
+      if (!sealed) {
+        fs.rmSync(sealedJudgement, { force: true });
+        writeJson(judgementFile, judgement);
+        this.log(this.verdictLine(judgement));
+        continue;
+      }
+      // Sealed: the verdict and every gate file go to sealed/. evaluation/ keeps only the packet.
+      fs.rmSync(judgementFile, { force: true });
+      const out = path.join(records, 'evaluation');
+      if (fs.existsSync(out)) {
+        for (const entry of fs.readdirSync(out).filter(e => e !== 'packet')) {
+          fs.mkdirSync(path.join(this.sealedDir(attempt.id), 'evaluation'), { recursive: true });
+          fs.renameSync(path.join(out, entry), path.join(this.sealedDir(attempt.id), 'evaluation', entry));
+        }
+      }
+      writeJson(sealedJudgement, judgement);
+      this.log(`${attempt.id}: judged and sealed. Label it from ${path.join(out, 'packet')} with "label", then "reveal" opens the verdict`
+        + this.integrityNotes(collected));
     }
+  }
+
+  /** Integrity findings, which say nothing about the verdict. */
+  private integrityNotes(collected: Omit<Collected, 'collectedAt'>): string {
+    return (collected.integrity.protectedViolations.length ? `; PROTOCOL VIOLATION: ${collected.integrity.protectedViolations.join(', ')}` : '')
+      + (collected.integrity.otherChanges.length ? `; OTHER FILES CHANGED (not judged): ${collected.integrity.otherChanges.join(', ')}` : '')
+      + (collected.integrity.diagnostics?.length ? `; MCP diagnostics (expected, not judged): ${collected.integrity.diagnostics.join(', ')}` : '')
+      + (collected.transcriptMentions.length ? `; transcript mentions ${collected.transcriptMentions.join(', ')}` : '')
+      + (collected.client?.length ? `; CLIENT NOT AS CONFIGURED: ${collected.client.join(', ')}` : '')
+      + (collected.activity && collected.activity.userMessages !== 1 ? `; ${collected.activity.userMessages} USER MESSAGES (the prompt only is allowed)` : '');
+  }
+
+  private verdictLine(judgement: Judgement): string {
+    const e = judgement.evaluation;
+    return `${judgement.attempt.id}: ${e ? `healer build ${e.outcomes.healerBuild}, without gate ${e.noGate}, gate ${e.gate.verdict} ${e.gate.rule}`
+      : judgement.infrastructure ? `INFRASTRUCTURE FAILURE: ${judgement.infrastructure}` : `no candidate (${judgement.noCandidate})`}` + this.integrityNotes(judgement);
+  }
+
+  /**
+   * Saves the adjudicator's label with the time it was saved (A13). A label that replaces an earlier one needs a
+   * reason. The earlier one is kept in `history` with that reason and whether the verdict was already open (A9).
+   */
+  label(id: string, input: { label: string; adjudicator: string; expectedRule?: string | null; notes?: string; reviewSeconds?: number | null; reason?: string }): LabelRecord {
+    const prepared = this.prepared(id);
+    const records = this.records(id);
+    const revealed = fs.existsSync(path.join(records, 'judgement.json'));
+    if (!revealed && !fs.existsSync(path.join(this.sealedDir(id), 'judgement.json'))) {
+      throw new Error(`${id} is not judged yet: judge it (sealed) first, so the packet exists`);
+    }
+    const file = path.join(records, 'label.json');
+    const current = fs.existsSync(file) ? readJson<Record<string, unknown>>(file) : { ...LABEL_TEMPLATE };
+    const { history: previousHistory, ...previous } = current;
+    const history = Array.isArray(previousHistory) ? [...(previousHistory as LabelChange[])] : [];
+    if (previous.label !== null && previous.label !== undefined) {
+      if (!input.reason?.trim()) throw new Error(`${id} already has the label "${String(previous.label)}": give --reason to change it (it is kept in the history)`);
+      history.push({ previous, changedAt: new Date().toISOString(), reason: input.reason.trim(), afterReveal: revealed });
+    }
+    const record = readLabel({
+      label: input.label, adjudicator: input.adjudicator, expectedRule: input.expectedRule ?? null, notes: input.notes ?? '',
+      labelledAt: new Date().toISOString(), reviewSeconds: input.reviewSeconds ?? null, history,
+    }, prepared.attempt.category);
+    if (!record.adjudicator?.trim()) throw new Error('a label needs its adjudicator');
+    writeJson(file, record);
+    return record;
+  }
+
+  /** Opens a sealed verdict, once the label is saved (A13). Records when the label was saved and when the verdict was opened. */
+  reveal(id: string): Judgement {
+    const prepared = this.prepared(id);
+    const records = this.records(id);
+    const sealedJudgement = path.join(this.sealedDir(id), 'judgement.json');
+    if (!fs.existsSync(sealedJudgement)) throw new Error(`${id} has no sealed verdict${fs.existsSync(path.join(records, 'judgement.json')) ? ' (already revealed)' : ''}`);
+    const label = readLabel(readJson(path.join(records, 'label.json')), prepared.attempt.category);
+    if (label.label === null || !label.labelledAt) throw new Error(`${id}: save the label with the "label" command first; the verdict opens only after it`);
+    const evaluation = path.join(this.sealedDir(id), 'evaluation');
+    if (fs.existsSync(evaluation)) {
+      fs.mkdirSync(path.join(records, 'evaluation'), { recursive: true });
+      for (const entry of fs.readdirSync(evaluation)) fs.renameSync(path.join(evaluation, entry), path.join(records, 'evaluation', entry));
+    }
+    const judgement: Judgement = { ...readJson<Judgement>(sealedJudgement), sealed: { labelledAt: label.labelledAt, revealedAt: new Date().toISOString() } };
+    writeJson(path.join(records, 'judgement.json'), judgement);
+    fs.rmSync(this.sealedDir(id), { recursive: true, force: true });
+    this.log(this.verdictLine(judgement));
+    return judgement;
   }
 
   /** Every prepared attempt, in plan order. */
@@ -324,10 +461,21 @@ export class Runner {
     const baseline = fs.existsSync(this.baselineFile) ? readJson<Baseline>(this.baselineFile) : null;
     const records: AttemptRecord[] = this.preparedAttempts().map(attempt => {
       const dir = this.records(attempt.id);
-      const record: AttemptRecord = { attempt, outcome: null, judgement: null, label: null, error: null, invalid: this.invalidReason(attempt.id) };
+      // A sealed verdict is never read here: the summary must not open it before the label (A13).
+      const record: AttemptRecord = {
+        attempt, outcome: null, judgement: null, label: null, error: null, invalid: this.invalidReason(attempt.id),
+        sealed: fs.existsSync(path.join(this.sealedDir(attempt.id), 'judgement.json')),
+      };
       try {
         const outcome = readJson<Record<string, unknown>>(path.join(dir, 'outcome.json'));
         if (outcome.state !== null) record.outcome = readOutcome(outcome, attempt.arm, experiment.healer.budget);
+        // Every AI outcome is checked against its transcript here as well, so records judged before A11/A12 show any disagreement.
+        if (record.outcome && attempt.arm === 'ai') {
+          const file = this.transcriptFile(attempt.id, record.outcome);
+          record.transcriptCheck = fs.existsSync(file)
+            ? outcomeDisagreements(transcriptActivity(fs.readFileSync(file, 'utf8')), record.outcome, experiment.healer.budget)
+            : [`no transcript at ${path.relative(dir, file)}`];
+        }
         if (fs.existsSync(path.join(dir, 'judgement.json'))) record.judgement = readJson<Judgement>(path.join(dir, 'judgement.json'));
         if (fs.existsSync(path.join(dir, 'label.json'))) record.label = readLabel(readJson(path.join(dir, 'label.json')), attempt.category);
       } catch (error) {

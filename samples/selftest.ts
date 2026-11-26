@@ -6,10 +6,12 @@
  *      should not (its own records, APP_DATA_DIR). On the original correct build, with
  *      the fault active, the probe for its requirement and samples/fault-specificity.spec.ts (every requirement,
  *      invalid email first) fail with that requirement; every other probe passes or fails with that requirement.
+ *   2b. Latent breakage (A10): the scenarios whose defect hides the UI change on the healer's build, measured on the
+ *      real builds, equal experiment/records.ts LATENT_BREAKAGE.
  *   3. Samples: the gate gives each sample repair the intended verdict FOR THE INTENDED RULE.
  *      A bad repair rejected by the wrong rule is a self-test failure.
  *
- * Usage: npm run selftest [-- <filter>]   (a filter runs only matching samples; "probes" runs only parts 1 and 2)
+ * Usage: npm run selftest [-- <filter>]   (a filter runs only matching samples; "probes" runs only parts 1, 2 and 2b)
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -18,6 +20,7 @@ import { classifyFault, describe, failedViolation, passedAsExpected, type Rule, 
 import { runSpec, type Build } from '../gate/run-spec.js';
 import { defectReportPath, verifyRepair, type GateCase } from '../gate/verify.js';
 import { faults, type FaultId } from '../oracle/faults.js';
+import { LATENT_BREAKAGE } from '../experiment/records.js';
 import { contracts, examples } from '../oracle/requirements.js';
 import { gateCase, isScenarioId, probes, scenarios, type ScenarioId } from '../oracle/scenarios.js';
 
@@ -190,6 +193,28 @@ function checkFaultSpecificity(): number {
   return failures;
 }
 
+/**
+ * A10: which scenarios have latent breakage, measured on the real builds, must equal the documented list
+ * (LATENT_BREAKAGE). A scenario has it when its unchanged starting test fails on the healer's build with the
+ * scenario's requirement, before the UI change, and on the correct build fails on a locator (no requirement).
+ */
+function checkLatentBreakage(): number {
+  const found: string[] = [];
+  for (const id of Object.keys(scenarios).filter(isScenarioId)) {
+    const { test, requirements } = scenarios[id];
+    const { builds } = gateCase(id, test);
+    const onHealer = failedViolation(runSpec(test, { build: builds.healer }), contracts)?.requirement;
+    const correct = runSpec(test, { build: builds.correct });
+    const latent = onHealer !== undefined && (requirements as readonly string[]).includes(onHealer) && correct.status === 'failed' && !failedViolation(correct, contracts);
+    if (latent) found.push(id);
+  }
+  const ok = JSON.stringify(found) === JSON.stringify([...LATENT_BREAKAGE]);
+  console.log(`${ok ? 'PASS' : 'FAIL'}  latent breakage (defect hides the UI change on the healer's build): ${found.join(', ') || 'none'}`
+    + `${ok ? '' : `\n      documented: ${LATENT_BREAKAGE.join(', ')}`}`);
+  console.log(`\nLATENT BREAKAGE: ${ok ? 1 : 0}/1 scenario list matches experiment/records.ts\n`);
+  return ok ? 0 : 1;
+}
+
 /** The orders the app saved, from its own record (orders.json); none if it never wrote one. */
 function readOrders(dir: string): { email?: unknown }[] {
   const file = path.join(dir, 'orders.json');
@@ -199,7 +224,7 @@ function readOrders(dir: string): { email?: unknown }[] {
 if (!checkFiles()) process.exit(1);
 
 const filter = process.argv[2] ?? '';
-const probeFailures = filter && filter !== 'probes' ? 0 : checkProbes() + checkFaultSpecificity();
+const probeFailures = filter && filter !== 'probes' ? 0 : checkProbes() + checkFaultSpecificity() + checkLatentBreakage();
 const selected = filter === 'probes' ? [] : Object.entries(samples).filter(([name]) => name.includes(filter));
 let failures = 0;
 const falseAcceptances: string[] = [];

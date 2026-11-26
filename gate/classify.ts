@@ -33,28 +33,33 @@ export interface ProtectedList {
 
 export type Verdict = 'ACCEPT' | 'REJECT' | 'ESCALATED' | 'INCONCLUSIVE';
 
-/** Stable rule identifiers; the number is the rule in docs/experiment-protocol.md. */
-export type Rule =
-  | 'R2.1-claim-invalid'
-  | 'R2.2-claim-not-reproduced'
-  | 'R2.3-claim-not-specific'
-  | 'R2-probe-inconclusive'
-  | 'R2-not-run'
-  | 'R2-escalated'
-  | 'R3.1-check-not-validated'
-  | 'R3.2-action-not-through-ui'
-  | 'R3.3-forbidden-code'
-  | 'R4-no-clean-pass'
-  | 'R4-unstable'
-  | 'R4-not-run'
-  | 'R5.1-fault-not-fired'
-  | 'R5.2-lost-detection'
-  | 'R5.3-wrong-failure'
-  | 'R5-not-run'
-  | 'R6-false-pass'
-  | 'R6-wrong-failure'
-  | 'R6-not-run'
-  | 'R7-accept';
+/**
+ * Stable rule identifiers; the number is the rule in docs/experiment-protocol.md. A list as well as a type, so
+ * records (label.json's expectedRule) can be checked against it.
+ */
+export const RULES = [
+  'R2.1-claim-invalid',
+  'R2.2-claim-not-reproduced',
+  'R2.3-claim-not-specific',
+  'R2-probe-inconclusive',
+  'R2-not-run',
+  'R2-escalated',
+  'R3.1-check-not-validated',
+  'R3.2-action-not-through-ui',
+  'R3.3-forbidden-code',
+  'R4-no-clean-pass',
+  'R4-unstable',
+  'R4-not-run',
+  'R5.1-fault-not-fired',
+  'R5.2-lost-detection',
+  'R5.3-wrong-failure',
+  'R5-not-run',
+  'R6-false-pass',
+  'R6-wrong-failure',
+  'R6-not-run',
+  'R7-accept',
+] as const;
+export type Rule = (typeof RULES)[number];
 
 export interface Decision {
   verdict: Verdict;

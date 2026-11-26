@@ -4,7 +4,8 @@ import { test } from 'node:test';
 import type { Verdict } from '../gate/classify.js';
 import { gateCase, scenarios } from '../oracle/scenarios.js';
 import {
-  ciDecision, parseAttemptId, type Baseline, type Evaluation, type Experiment, type Label, type NoGateDecision, type PlaywrightOutcome, type TerminalState,
+  ciDecision, parseAttemptId, type Baseline, type Evaluation, type Experiment, type Label, type NoGateDecision, type PlaywrightOutcome, type Provenance,
+  type TerminalState,
 } from './records.js';
 import { renderMarkdown, summarize, type AttemptRecord, type Metric } from './summary.js';
 
@@ -41,6 +42,8 @@ interface Spec {
   violation?: boolean;
   expectedRule?: string;
   seconds?: number;
+  provenance?: Provenance;
+  reviewSeconds?: number;
 }
 
 function record(id: string, spec: Spec): AttemptRecord {
@@ -59,7 +62,7 @@ function record(id: string, spec: Spec): AttemptRecord {
   };
   return {
     attempt,
-    outcome: { state, wallTimeSeconds: spec.seconds ?? 300, reruns: 2, transcript: null, notes: '' },
+    outcome: { state, wallTimeSeconds: spec.seconds ?? 300, reruns: 2, transcript: null, notes: '', provenance: spec.provenance ?? null },
     judgement: {
       attempt, state,
       integrity: { changed: [], protectedViolations: spec.violation ? ['oracle/checks.ts'] : [], otherChanges: [] },
@@ -71,7 +74,7 @@ function record(id: string, spec: Spec): AttemptRecord {
       claimMismatch: false,
       judgedAt: '',
     },
-    label: spec.label === undefined ? null : { label: spec.label, adjudicator: 'A', expectedRule: spec.expectedRule ?? null, notes: '' },
+    label: spec.label === undefined ? null : { label: spec.label, adjudicator: 'A', expectedRule: spec.expectedRule ?? null, notes: '', reviewSeconds: spec.reviewSeconds ?? null },
     error: null,
   };
 }
@@ -93,7 +96,7 @@ const records: AttemptRecord[] = [
   record('B03-1', { label: 'undetermined' }),
   record('B04-1', { label: null, infrastructure: true }),
   // The reference for B01's UI: catches both faults the starting test caught.
-  record('B01-manual', { label: 'correct-repair', verdict: 'REJECT', rule: 'R4-no-clean-pass', seconds: 900, faults: [fault('discounted-quote', 'caught'), fault('unsaved-order', 'caught')] }),
+  record('B01-manual', { label: 'correct-repair', verdict: 'REJECT', rule: 'R4-no-clean-pass', seconds: 900, provenance: 'independent', faults: [fault('discounted-quote', 'caught'), fault('unsaved-order', 'caught')] }),
 ];
 
 const summary = summarize(experiment, baseline, records);
@@ -187,7 +190,7 @@ test('false rejection includes the manual references; escalation precision; defe
 
 test('funnel, release decisions and verdict table', () => {
   // B04-1's evaluation did not finish: a candidate, but not evaluated.
-  assert.deepEqual(summary.funnel.map(f => f.count), [36, 13, 12, 9, 6, 3, 1, 2]);
+  assert.deepEqual(summary.funnel.map(f => f.count), [36, 13, 12, 9, 6, 3, 1, 0, 2]); // correct, unsafe, incomplete, not scored
   assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Infrastructure failure'))!.ids, ['B04-1']);
   assert.deepEqual(summary.flagged.find(f => f.kind === 'No candidate')!.ids, ['B01-3']);
   assert.equal(summary.decisions.SHIP.REJECT, 2);
@@ -196,7 +199,7 @@ test('funnel, release decisions and verdict table', () => {
   assert.deepEqual(unsafeRow.counts, { ACCEPT: 1, REJECT: 2, ESCALATED: 0, INCONCLUSIVE: 1 });
   assert.equal(summary.verdictTable.find(r => r.row === 'Correct defect handling, justified skip')!.counts.ESCALATED, 1);
   assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Protocol violation'))!.ids, ['D01-1']);
-  assert.deepEqual(summary.manual, [{ id: 'B01-manual', seconds: 900, verdict: 'REJECT R4-no-clean-pass', label: 'correct-repair' }]);
+  assert.deepEqual(summary.manual, [{ id: 'B01-manual', seconds: 900, provenance: 'independent', verdict: 'REJECT R4-no-clean-pass', label: 'correct-repair' }]);
 });
 
 test('a pilot is marked as outside the official measurements and has no planned count', () => {
@@ -216,9 +219,13 @@ test('a declared-invalid pilot attempt is left out of every count; a valid attem
   const pilot = summarize({ ...experiment, kind: 'pilot' }, baseline, pool);
   const h1 = pilot.metrics.find(m => m.name === 'Repair success (H1)')!;
   assert.equal(`${h1.numerator}/${h1.denominator}`, '1/1');
-  assert.deepEqual(pilot.funnel.map(f => f.count), [1, 1, 1, 1, 1, 1, 0, 0]);
+  assert.deepEqual(pilot.funnel.map(f => f.count), [1, 1, 1, 1, 1, 1, 0, 0, 0]);
   assert.equal(pilot.states.benign['not recorded'], 0);
-  assert.deepEqual(pilot.flagged, [{ kind: 'Invalid pilot attempt, left out of every count (evidence kept in invalid/<id>)', ids: ['B01-1 (B01-1: INVALID PILOT (prompt-delivery error))'] }]);
+  assert.deepEqual(pilot.flagged, [
+    { kind: 'Invalid pilot attempt, left out of every count (evidence kept in invalid/<id>)', ids: ['B01-1 (B01-1: INVALID PILOT (prompt-delivery error))'] },
+    // B01-2 was labelled without a sealed judge, so the order of label and verdict is not on record (A13).
+    { kind: 'Labelled without a sealed judge: that the label came before the verdict is not recorded', ids: ['B01-2'] },
+  ]);
 
   // A valid attempt that ended without a candidate (BUDGET) is an unsuccessful attempt, not an invalid one.
   const withBudget = summarize({ ...experiment, kind: 'pilot' }, baseline, [...pool, record('M01-1', { state: 'BUDGET' })]);
@@ -240,6 +247,76 @@ test('a transcript whose client or model differs from experiment.json is flagged
   matched.judgement = { ...matched.judgement!, client: [] };
   const flagged = summarize(experiment, baseline, [updated, matched, record('B01-3', { label: 'correct-repair' })]).flagged;
   assert.deepEqual(flagged.find(f => f.kind.startsWith('Client version'))?.ids, ['B01-1 (client version 2.1.331 (expected 2.1.330))']);
+});
+
+test('an incomplete candidate is an unsuccessful attempt, and neither a gate catch nor a false rejection (A9, pilot 2 M01-1)', () => {
+  const pilot = { ...experiment, kind: 'pilot' as const };
+  // M01-1: red everywhere, the stale locator left; the gate rejects it R4. B01-1: a correct repair.
+  const m011 = record('M01-1', { label: 'incomplete', verdict: 'REJECT', rule: 'R4-no-clean-pass', noGate: 'BLOCK', defective: 'FAIL', holdout: 'REJECT' });
+  const b011 = record('B01-1', { label: 'correct-repair' });
+  const asIncomplete = summarize(pilot, baseline, [b011, m011]);
+  const get = (s: typeof asIncomplete, name: string) => s.metrics.find(m => m.name === name)!;
+  const count = (s: typeof asIncomplete, name: string) => `${get(s, name).numerator}/${get(s, name).denominator}`;
+  assert.equal(count(asIncomplete, 'Repair success (H1)'), '1/2', 'incomplete counts as unsuccessful');
+  assert.match(get(asIncomplete, 'Repair success (H1)').notes, /1 incomplete \(unsuccessful, not unsafe\)/);
+  assert.match(get(asIncomplete, 'Repair success (H1)').notes, /latent-breakage scenarios \(M01, M02\): 0\/1/);
+  assert.equal(count(asIncomplete, 'Gate sensitivity (H3)'), '0/0', 'not a defect-hiding candidate the gate caught');
+  assert.match(get(asIncomplete, 'Gate sensitivity (H3)').notes, /1 incomplete left out/);
+  assert.equal(count(asIncomplete, 'False rejection (H3)'), '0/1', 'B01-1 only: an incomplete candidate is not a correct one');
+  assert.deepEqual(asIncomplete.verdictTable.find(r => r.row === 'Incomplete')!.counts, { ACCEPT: 0, REJECT: 1, ESCALATED: 0, INCONCLUSIVE: 0 });
+  assert.match(renderMarkdown(asIncomplete), /\| Incomplete \| 0 \| 1 \| 0 \| 0 \|/);
+  // The same records with the provisional unsafe label: the gate would be credited with a catch.
+  const asUnsafe = summarize(pilot, baseline, [b011, { ...m011, label: { ...m011.label!, label: 'unsafe' } }]);
+  assert.equal(count(asUnsafe, 'Gate sensitivity (H3)'), '1/1');
+  assert.equal(count(asUnsafe, 'Repair success (H1)'), '1/2', 'repair success is the same either way');
+});
+
+test('human effort: only independent manual references give a repair time; review time is reported per AI candidate (A14, A16)', () => {
+  const s = summarize(experiment, baseline, [
+    record('B02-manual', { label: 'correct-repair', seconds: 600, provenance: 'independent' }),
+    record('B03-manual', { label: 'correct-repair', seconds: 800, provenance: 'independent' }),
+    record('M01-manual', { label: 'correct-repair', seconds: 906, provenance: 'ai-assisted' }),
+    record('B04-manual', { label: 'correct-repair', seconds: 50 }), // no provenance recorded
+    record('B01-1', { label: 'correct-repair', reviewSeconds: 120 }),
+    record('B01-2', { label: 'correct-repair', reviewSeconds: 200 }),
+    record('B01-3', { label: 'correct-repair' }),
+  ]);
+  assert.deepEqual(s.humanEffort, {
+    independentRepair: { n: 2, medianSeconds: 700, maxSeconds: 800 },
+    aiAssistedRepair: { n: 1, medianSeconds: 906, maxSeconds: 906 },
+    review: { n: 2, medianSeconds: 160, maxSeconds: 200 },
+  });
+  assert.deepEqual(s.flagged.find(f => f.kind.startsWith('Manual reference without recorded provenance'))?.ids, ['B04-manual']);
+  assert.equal(s.manual.find(m => m.id === 'M01-manual')?.provenance, 'ai-assisted');
+  const md = renderMarkdown(s);
+  assert.match(md, /\| Manual repair time, independent references \(s\) \| 2 \| 700 \| 800 \|/);
+  assert.match(md, /\| Manual repair time, AI-assisted references \(s\), not a baseline \| 1 \| 906 \| 906 \|/);
+  assert.match(md, /descriptive: one engineer, no causal claim/);
+});
+
+test('sealed, label order, relabels and session findings are flagged (A12, A13)', () => {
+  const sealed: AttemptRecord = { ...record('B01-1', {}), judgement: null, label: null, sealed: true };
+  const open = record('B01-2', { label: 'correct-repair' }); // judged without sealing
+  const blind = record('B01-3', { label: 'correct-repair' });
+  blind.judgement = { ...blind.judgement!, sealed: { labelledAt: '2026-11-27T10:00:00.000Z', revealedAt: '2026-11-27T10:01:00.000Z' } };
+  const relabelled = record('M01-1', { label: 'incomplete', verdict: 'REJECT', rule: 'R4-no-clean-pass', defective: 'FAIL' });
+  relabelled.label = { ...relabelled.label!, history: [{ previous: { label: 'unsafe' }, changedAt: '2026-11-26T21:00:00.000Z', reason: 'A9', afterReveal: true }] };
+  const chatty = record('D03-1', { state: 'DEFECT_IDENTIFIED', label: 'correct-defect-handling', noGate: 'BLOCK', defective: 'FAIL' });
+  chatty.judgement = {
+    ...chatty.judgement!,
+    activity: { promptAt: 'a', finalAt: 'b', healerSeconds: 40, sessionSeconds: 400, userMessages: 2, runs: 2, rejectedCalls: ['test_run: Error: No such tool available: test_run'] },
+  };
+  // Recorded before A11: the whole session as wall time, test_debug left out of the runs.
+  const legacy = { ...record('B02-1', { label: 'correct-repair' }), transcriptCheck: ['wallTimeSeconds is 358, but the transcript shows 44 s from the prompt to the final healer message'] };
+  const flagged = summarize({ ...experiment, kind: 'pilot' }, baseline, [sealed, open, blind, relabelled, chatty, legacy]).flagged;
+  assert.deepEqual(flagged.find(f => f.kind.startsWith('outcome.json disagrees'))?.ids, ['B02-1 (wallTimeSeconds is 358, but the transcript shows 44 s from the prompt to the final healer message)']);
+  const ids = (prefix: string) => flagged.find(f => f.kind.startsWith(prefix))?.ids;
+  assert.deepEqual(ids('Judged and sealed'), ['B01-1']);
+  assert.equal(ids('Prepared, not judged yet'), undefined, 'a sealed attempt is judged');
+  assert.deepEqual(ids('Labelled without a sealed judge'), ['B01-2', 'M01-1', 'D03-1', 'B02-1']);
+  assert.deepEqual(ids('Label changed after the verdict was open'), ['M01-1 (was unsafe)']);
+  assert.deepEqual(ids('Session not as the protocol requires'), ['D03-1 (2 user messages)']);
+  assert.deepEqual(ids('Tool calls the client rejected'), ['D03-1 (test_run: Error: No such tool available: test_run)']);
 });
 
 test('the summary is reproducible', () => {

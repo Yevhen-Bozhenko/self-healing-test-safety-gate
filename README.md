@@ -85,6 +85,9 @@ The full rules are in [docs/experiment-protocol.md](docs/experiment-protocol.md)
 
    A fault that also breaks another requirement would make a correct test fail for the wrong reason
    (INCONCLUSIVE R5.3).
+
+   **Latent breakage** (24 runs) is checked here too. The scenarios whose defect stops the unchanged starting test
+   before the UI change are measured on the real builds, and must equal the documented list (M01, M02; A10).
 3. **Samples.** 38 cases built from 30 sample files in `samples/repairs/`. Each must get its recorded verdict
    **for the recorded rule**: a bad repair rejected by the wrong rule is a self-test failure. The summary counts
    correct gate decisions and known false acceptances separately.
@@ -139,9 +142,12 @@ cp experiment/healer-config.example.json ../healer-config.json      # fill in mo
 npm run experiment -- prepare ../exp B01-1 --config ../healer-config.json   # first call freezes the settings (HEAD)
 npm run experiment -- serve ../exp B01-1        # the app on the attempt's build; leave it running, Ctrl+C when done
 #   the healer works only in ../exp-workspaces/B01-1, with the prompt in ../exp/attempts/B01-1/prompt.txt
-#   afterwards, stop serve and fill in ../exp/attempts/B01-1/outcome.json: state, wall time, reruns, transcript
-npm run experiment -- judge ../exp B01-1
-#   the adjudicator labels the attempt in label.json from candidate/, diff.patch and evaluation/packet/ only
+#   afterwards, stop serve, copy the session file to ../exp/attempts/B01-1/transcript.jsonl, then:
+npm run experiment -- measure ../exp B01-1      # healer time (prompt to final message) and runs, from the transcript
+#   fill in outcome.json: state, those two values, "transcript": "transcript.jsonl"
+npm run experiment -- judge ../exp B01-1 --sealed   # the verdict stays in sealed/; only evaluation/packet/ is in view
+npm run experiment -- label ../exp B01-1 --label correct-repair --adjudicator YB --review-seconds 300 --notes "..."
+npm run experiment -- reveal ../exp B01-1       # opens the verdict, after the label
 npm run experiment -- summarize ../exp                              # summary.md and summary.json
 ```
 
@@ -153,6 +159,11 @@ npm run experiment -- summarize ../exp                              # summary.md
   hashes, removes the workspace, and evaluates the candidate in a fresh copy of the frozen tree: one plain run per
   build, the gate, the gate with the mirrored faults held out (D and M), and every declared fault. A BUDGET outcome
   has no candidate. `--force` judges again from the records.
+  - For an AI attempt it first checks `outcome.json` against the transcript: time, runs, and BUDGET over the
+    limit. A disagreement stops judge before anything is collected.
+  - `--sealed` (required for an official experiment) keeps the verdict in `sealed/`. `label` saves the label with
+    its time, and keeps any label it replaces, with a reason. `reveal` opens the verdict only after a saved label.
+- **serve** refuses while another attempt's workspace holds work, or a judged workspace was left behind.
 - **summarize** produces the attempt funnel, both release decisions side by side, what Playwright reported per build,
   every metric as a count over its denominator (or *unavailable*), the four-verdict table, and the flagged attempts.
 - **Pilot** (amendment A3): `prepare ... --pilot [--source working-tree]` in its own folder. Its summary is marked

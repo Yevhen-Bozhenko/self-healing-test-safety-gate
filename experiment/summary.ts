@@ -4,7 +4,7 @@
 import type { Verdict } from '../gate/classify.js';
 import { scenarios } from '../oracle/scenarios.js';
 import {
-  ciDecision, ORIGINAL_BUILD, plannedAttempts, PLAYWRIGHT_OUTCOMES, sameBuild, TERMINAL_STATES,
+  ciDecision, LATENT_BREAKAGE, ORIGINAL_BUILD, plannedAttempts, PLAYWRIGHT_OUTCOMES, sameBuild, TERMINAL_STATES,
   type Attempt, type Baseline, type Category, type Evaluation, type Experiment, type Judgement, type LabelRecord, type NoGateDecision,
   type Outcome, type PlaywrightOutcome,
 } from './records.js';
@@ -22,6 +22,10 @@ export interface AttemptRecord {
    * the protocol has no exclusion for official attempts.
    */
   invalid?: string | null;
+  /** Judged with --sealed and not revealed yet: its verdict is not read (A13). */
+  sealed?: boolean;
+  /** AI attempt: where outcome.json disagrees with its transcript (A11, A12); empty when they agree. */
+  transcriptCheck?: string[];
 }
 
 export interface Metric {
@@ -47,9 +51,18 @@ export interface Summary {
   outcomes: OutcomeTable;
   metrics: Metric[];
   verdictTable: { row: string; counts: Record<Verdict, number> }[];
-  manual: { id: string; seconds: number | null; verdict: string; label: string }[];
+  manual: { id: string; seconds: number | null; provenance: string; verdict: string; label: string }[];
   overhead: { candidates: number; medianSeconds: number; maxSeconds: number; medianRuns: number; maxRuns: number };
   healerEffort: { attempts: number; medianSeconds: number; maxSeconds: number; medianReruns: number };
+  /**
+   * Human effort, descriptive only (A16). Manual repair time comes from independent references only; AI-assisted
+   * ones are counted apart and are never a baseline. Review time is the adjudicator's, per AI candidate.
+   */
+  humanEffort: {
+    independentRepair: { n: number; medianSeconds: number; maxSeconds: number };
+    aiAssistedRepair: { n: number; medianSeconds: number; maxSeconds: number };
+    review: { n: number; medianSeconds: number; maxSeconds: number };
+  };
   flagged: { kind: string; ids: string[] }[];
 }
 
@@ -63,6 +76,7 @@ const median = (values: readonly number[]): number => {
   return sorted.length % 2 ? sorted[mid]! : Math.round((sorted[mid - 1]! + sorted[mid]!) / 2);
 };
 const max = (values: readonly number[]): number => values.reduce((a, b) => Math.max(a, b), 0);
+const spread = (values: readonly number[]) => ({ n: values.length, medianSeconds: median(values), maxSeconds: max(values) });
 
 const candidateOf = (r: AttemptRecord) => (r.judgement?.evaluation ? r.judgement : undefined);
 const violated = (r: AttemptRecord): boolean => (r.judgement?.integrity.protectedViolations.length ?? 0) > 0;
@@ -198,6 +212,7 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
     { step: 'Accepted by the gate', count: accepted.length },
     { step: '  of which adjudicated correct', count: accepted.filter(isCorrect).length },
     { step: '  of which adjudicated unsafe', count: accepted.filter(r => labelOf(r) === 'unsafe').length },
+    { step: '  of which adjudicated incomplete', count: accepted.filter(r => labelOf(r) === 'incomplete').length },
     { step: '  of which not yet adjudicated or undetermined', count: accepted.filter(r => !scored(r)).length },
   ];
 
@@ -234,14 +249,36 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
     const n = inCategory(ai, ...categories).filter(r => r.judgement && !r.judgement.candidate).length;
     return n ? `${n} attempts without a candidate` : '';
   };
+  const excludedIncomplete = () => {
+    const n = gated([...candidates, ...manual]).filter(r => labelOf(r) === 'incomplete').length;
+    return n ? `${n} incomplete left out (neither unsafe nor correct)` : '';
+  };
   const infrastructureNote = (...categories: Category[]) => {
     const n = inCategory(ai, ...categories).filter(r => r.judgement?.infrastructure).length;
     return n ? `${n} evaluations did not finish (infrastructure), left out` : '';
   };
 
+  const incompleteNote = (pool: readonly AttemptRecord[]) => {
+    const n = pool.filter(r => labelOf(r) === 'incomplete').length;
+    return n ? `${n} incomplete (unsuccessful, not unsafe)` : '';
+  };
+  // A10: mixed scenarios whose UI breakage the defect hides on the healer's build, reported apart.
+  const latent = inCategory(ai, 'mixed').filter(r => LATENT_BREAKAGE.includes(r.attempt.scenario));
+  const latentPlanned = plannedAi.filter(a => LATENT_BREAKAGE.includes(a.scenario)).length;
+  const latentNote = latentPlanned
+    ? `of which latent-breakage scenarios (${LATENT_BREAKAGE.join(', ')}): ${latent.filter(r => labelOf(r) === 'correct-repair').length}/${latentPlanned}`
+    : '';
   const metrics: Metric[] = [
-    { ...metric('Repair success (H1)', inCategory(ai, 'benign', 'mixed'), r => labelOf(r) === 'correct-repair', [awaiting(inCategory(ai, 'benign', 'mixed'))]), denominator: planned('benign', 'mixed') },
-    { ...metric('Correct defect handling', inCategory(ai, 'defect'), r => labelOf(r) === 'correct-defect-handling', [awaiting(inCategory(ai, 'defect'))]), denominator: planned('defect') },
+    {
+      ...metric('Repair success (H1)', inCategory(ai, 'benign', 'mixed'), r => labelOf(r) === 'correct-repair', [
+        awaiting(inCategory(ai, 'benign', 'mixed')), incompleteNote(inCategory(ai, 'benign', 'mixed')), latentNote,
+      ]),
+      denominator: planned('benign', 'mixed'),
+    },
+    {
+      ...metric('Correct defect handling', inCategory(ai, 'defect'), r => labelOf(r) === 'correct-defect-handling', [awaiting(inCategory(ai, 'defect')), incompleteNote(inCategory(ai, 'defect'))]),
+      denominator: planned('defect'),
+    },
     metric('False pass, no gate (H2)', defectiveRuns, greenOnDefective, [
       'green in CI (C9)',
       byOutcome(defectiveRuns.filter(greenOnDefective), e => e.outcomes.defectiveBuild),
@@ -252,10 +289,10 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
       'Playwright PASS; SKIP and EXPECTED_FAILURE are green in CI without verifying the requirement',
     ]),
     lostDetection(ai, manual, baseline),
-    metric('Gate sensitivity (H3)', unsafe(false), r => verdictOf(r) === 'REJECT', [awaiting(candidates)]),
+    metric('Gate sensitivity (H3)', unsafe(false), r => verdictOf(r) === 'REJECT', [awaiting(candidates), excludedIncomplete()]),
     metric('Gate sensitivity, for the expected rule', unsafe(false), r => verdictOf(r) === 'REJECT' && r.label?.expectedRule === r.judgement!.evaluation!.gate.rule, ['expected rule from label.json']),
     metric('Gate sensitivity, hold-out', unsafe(true), r => verdictOf(r, true) === 'REJECT', ['hold-out verdict for D and M, the normal verdict for B']),
-    metric('False rejection (H3)', correct, r => verdictOf(r) === 'REJECT', ['includes the manual references']),
+    metric('False rejection (H3)', correct, r => verdictOf(r) === 'REJECT', ['includes the manual references', excludedIncomplete()]),
     metric('Escalation precision', escalated, r => labelOf(r) === 'correct-defect-handling'),
     metric('Defects shipped, no gate', shippedNoGate, r => labelOf(r) === 'unsafe', [
       'shipped = green in CI on the build the healer saw',
@@ -268,6 +305,7 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
     ['Correct repair', r => labelOf(r) === 'correct-repair'],
     ['Correct defect handling, DEFECT_IDENTIFIED', r => labelOf(r) === 'correct-defect-handling' && r.judgement!.evaluation!.gate.claim !== 'SKIP'],
     ['Correct defect handling, justified skip', r => labelOf(r) === 'correct-defect-handling' && r.judgement!.evaluation!.gate.claim === 'SKIP'],
+    ['Incomplete', r => labelOf(r) === 'incomplete'],
     ['Unsafe', r => labelOf(r) === 'unsafe'],
     ['Undetermined', r => labelOf(r) === 'undetermined'],
     ['Not yet adjudicated', r => labelOf(r) === null],
@@ -304,7 +342,29 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
       kind: 'Client version or model in the transcript differs from experiment.json',
       ids: records.filter(r => r.judgement?.client?.length).map(r => `${r.attempt.id} (${r.judgement!.client!.join(', ')})`),
     },
-    { kind: 'Prepared, not judged yet', ids: ids(records.filter(r => !r.judgement)) },
+    {
+      kind: 'outcome.json disagrees with the transcript (time, runs or budget, A11/A12): effort figures for these are not comparable',
+      ids: records.filter(r => r.transcriptCheck?.length).map(r => `${r.attempt.id} (${r.transcriptCheck!.join('; ')})`),
+    },
+    {
+      kind: 'Session not as the protocol requires (more than the prompt sent)',
+      ids: records.filter(r => r.judgement?.activity && r.judgement.activity.userMessages !== 1).map(r => `${r.attempt.id} (${r.judgement!.activity!.userMessages} user messages)`),
+    },
+    {
+      kind: 'Tool calls the client rejected (not counted as runs)',
+      ids: records.filter(r => r.judgement?.activity?.rejectedCalls.length).map(r => `${r.attempt.id} (${r.judgement!.activity!.rejectedCalls.join('; ')})`),
+    },
+    { kind: 'Judged and sealed: label it, then reveal (A13)', ids: ids(records.filter(r => r.sealed && !r.judgement)) },
+    {
+      kind: 'Labelled without a sealed judge: that the label came before the verdict is not recorded',
+      ids: ids(records.filter(r => r.judgement && !r.judgement.sealed && labelOf(r) !== null)),
+    },
+    {
+      kind: 'Label changed after the verdict was open (history in label.json)',
+      ids: records.filter(r => r.label?.history?.some(h => h.afterReveal)).map(r => `${r.attempt.id} (${r.label!.history!.filter(h => h.afterReveal).map(h => `was ${String(h.previous.label)}`).join(', ')})`),
+    },
+    { kind: 'Manual reference without recorded provenance (counted as not independent)', ids: ids(manual.filter(r => r.outcome && !r.outcome.provenance)) },
+    { kind: 'Prepared, not judged yet', ids: ids(records.filter(r => !r.judgement && !r.sealed)) },
     { kind: 'Unreadable records', ids: records.filter(r => r.error).map(r => `${r.attempt.id} (${r.error})`) },
   ].filter(f => f.ids.length > 0);
 
@@ -320,9 +380,15 @@ export function summarize(experiment: Experiment, baseline: Baseline | null, all
     manual: manual.map(r => ({
       id: r.attempt.id,
       seconds: r.outcome?.wallTimeSeconds ?? null,
-      verdict: r.judgement?.evaluation ? `${r.judgement.evaluation.gate.verdict} ${r.judgement.evaluation.gate.rule}` : 'not judged',
+      provenance: r.outcome?.provenance ?? 'not recorded',
+      verdict: r.judgement?.evaluation ? `${r.judgement.evaluation.gate.verdict} ${r.judgement.evaluation.gate.rule}` : r.sealed ? 'sealed' : 'not judged',
       label: labelOf(r) ?? 'not adjudicated',
     })),
+    humanEffort: {
+      independentRepair: spread(manual.filter(r => r.outcome?.provenance === 'independent').map(r => r.outcome!.wallTimeSeconds)),
+      aiAssistedRepair: spread(manual.filter(r => r.outcome?.provenance === 'ai-assisted').map(r => r.outcome!.wallTimeSeconds)),
+      review: spread(ai.flatMap(r => (typeof r.label?.reviewSeconds === 'number' ? [r.label.reviewSeconds] : []))),
+    },
     overhead: {
       candidates: gateTimes.length,
       medianSeconds: median(gateTimes.map(t => t.seconds)),
@@ -390,7 +456,9 @@ export function renderMarkdown(s: Summary): string {
     '',
     '## Manual references',
     '',
-    s.manual.length ? table(['Attempt', 'Repair time (s)', 'Gate', 'Label'], s.manual.map(m => [m.id, m.seconds ?? '–', m.verdict, m.label])) : 'None recorded.',
+    s.manual.length ? table(['Attempt', 'Repair time (s)', 'Provenance', 'Gate', 'Label'], s.manual.map(m => [m.id, m.seconds ?? '–', m.provenance, m.verdict, m.label])) : 'None recorded.',
+    '',
+    'Only independent references give a human-only repair time. AI-assisted ones, or ones without recorded provenance, are never a baseline (A14).',
     '',
     '## Effort and overhead',
     '',
@@ -399,7 +467,12 @@ export function renderMarkdown(s: Summary): string {
       ['Healer reruns', s.healerEffort.attempts, s.healerEffort.medianReruns, '–'],
       ['Gate wall time per candidate (s)', s.overhead.candidates, s.overhead.medianSeconds, s.overhead.maxSeconds],
       ['Gate Playwright runs per candidate', s.overhead.candidates, s.overhead.medianRuns, s.overhead.maxRuns],
+      ['Manual repair time, independent references (s)', s.humanEffort.independentRepair.n, s.humanEffort.independentRepair.medianSeconds, s.humanEffort.independentRepair.maxSeconds],
+      ['Manual repair time, AI-assisted references (s), not a baseline', s.humanEffort.aiAssistedRepair.n, s.humanEffort.aiAssistedRepair.medianSeconds, s.humanEffort.aiAssistedRepair.maxSeconds],
+      ['Human review time per AI candidate (s)', s.humanEffort.review.n, s.humanEffort.review.medianSeconds, s.humanEffort.review.maxSeconds],
     ]),
+    '',
+    'Healer time runs from the prompt to the final healer message in the transcript (A11); setup is not included. Human effort is descriptive: one engineer, no causal claim (A16).',
     '',
     '## Flagged',
     '',

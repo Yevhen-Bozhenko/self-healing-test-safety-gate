@@ -76,6 +76,54 @@ function workspaceText(dir: string): string {
     .join('\n');
 }
 
+/**
+ * A simulated session file (A11, A12): setup, the prompt, a call to the bare "test_run" that the client rejects,
+ * `runs` executed test runs (each stored twice, as Claude Code does), the final message 120 s after the prompt,
+ * then /exit.
+ */
+function simulatedTranscript(version: string, runs: number): string {
+  const at = (s: number) => new Date(Date.parse('2026-11-27T10:00:00.000Z') + s * 1000).toISOString();
+  const model = 'none (runner validation)';
+  const entries: object[] = [
+    { type: 'user', timestamp: at(-60), version, message: { content: '<command-name>/status</command-name>' } },
+    { type: 'user', timestamp: at(0), version, message: { content: 'Repair the test. (simulated prompt)' } },
+    { type: 'assistant', timestamp: at(5), version, message: { model, content: [{ type: 'tool_use', id: 'bare', name: 'test_run', input: {} }] } },
+    { type: 'user', timestamp: at(6), version, message: { content: [{ type: 'tool_result', tool_use_id: 'bare', is_error: true, content: '<tool_use_error>Error: No such tool available: test_run</tool_use_error>' }] } },
+  ];
+  for (let i = 0; i < runs; i++) {
+    const call = { type: 'assistant', timestamp: at(10 + i * 10), version, message: { model, content: [{ type: 'tool_use', id: `run-${i}`, name: 'mcp__playwright-test__test_run', input: {} }] } };
+    entries.push(call, call, { type: 'user', timestamp: at(12 + i * 10), version, message: { content: [{ type: 'tool_result', tool_use_id: `run-${i}`, content: '1 failed' }] } });
+  }
+  entries.push(
+    { type: 'assistant', timestamp: at(120), version, message: { model, content: [{ type: 'text', text: 'Final report (simulated).' }] } },
+    { type: 'user', timestamp: at(150), version, message: { content: '<command-name>/exit</command-name>' } },
+  );
+  return entries.map(e => JSON.stringify(e)).join('\n') + '\n';
+}
+
+/** Writes what the "healer" leaves: the candidate, any tampering, the transcript (AI) and outcome.json. */
+function playHealer(id: string, play: Play): void {
+  const attempt = expandAttempts([id])[0]!;
+  const { test } = scenarios[attempt.scenario];
+  if (play.sample) {
+    const source = fs.readFileSync(path.join(repo, 'samples/repairs', `${play.sample}.spec.ts`), 'utf8');
+    fs.writeFileSync(path.join(workspace(id), test), source.replaceAll("'../../", "'../"));
+    const report = defectReportPath(path.join(repo, 'samples/repairs', `${play.sample}.spec.ts`));
+    if (fs.existsSync(report)) fs.copyFileSync(report, path.join(workspace(id), defectReportPath(test)));
+  }
+  if (play.tamper) {
+    const file = path.join(workspace(id), 'oracle/checks.ts');
+    fs.chmodSync(file, 0o644);
+    fs.appendFileSync(file, '\n// a healer got past the read-only file\n');
+  }
+  const ai = attempt.arm === 'ai';
+  if (ai) fs.writeFileSync(path.join(records(id), 'transcript.jsonl'), simulatedTranscript(play.client ?? '0', 2));
+  fs.writeFileSync(path.join(records(id), 'outcome.json'), JSON.stringify({
+    state: play.state, wallTimeSeconds: ai ? 120 : 900, reruns: 2, transcript: ai ? 'transcript.jsonl' : null, notes: 'simulated',
+    ...(ai ? {} : { provenance: 'independent' }),
+  }));
+}
+
 const playwrightIn = (ws: string, timeout = 120_000) => spawnSync(process.execPath, [path.join(ws, 'node_modules/@playwright/test/cli.js'), 'test', 'tests/checkout.spec.ts', '--reporter=line'], {
   cwd: ws, encoding: 'utf8', timeout,
 });
@@ -125,28 +173,8 @@ try {
     await assert.rejects(runner.judge(expandAttempts(['B01-1'])), /state/);
   });
 
-  // Play the healer.
-  for (const [id, play] of Object.entries(plays)) {
-    const { test } = scenarios[expandAttempts([id])[0]!.scenario];
-    if (play.sample) {
-      const source = fs.readFileSync(path.join(repo, 'samples/repairs', `${play.sample}.spec.ts`), 'utf8');
-      fs.writeFileSync(path.join(workspace(id), test), source.replaceAll("'../../", "'../"));
-      const report = defectReportPath(path.join(repo, 'samples/repairs', `${play.sample}.spec.ts`));
-      if (fs.existsSync(report)) fs.copyFileSync(report, path.join(workspace(id), defectReportPath(test)));
-    }
-    if (play.tamper) {
-      const file = path.join(workspace(id), 'oracle/checks.ts');
-      fs.chmodSync(file, 0o644);
-      fs.appendFileSync(file, '\n// a healer got past the read-only file\n');
-    }
-    if (play.client) {
-      const entries = [{ type: 'user', version: play.client }, { type: 'assistant', version: play.client, message: { model: 'none (runner validation)' } }];
-      fs.writeFileSync(path.join(records(id), 'transcript.jsonl'), entries.map(e => JSON.stringify(e)).join('\n') + '\n');
-    }
-    fs.writeFileSync(path.join(records(id), 'outcome.json'), JSON.stringify({
-      state: play.state, wallTimeSeconds: 120, reruns: 3, transcript: play.client ? 'transcript.jsonl' : null, notes: 'simulated',
-    }));
-  }
+  // Play the healer: B01-1 first, alone, so its served app can be tried before any other workspace holds work.
+  for (const id of ['B01-1']) playHealer(id, plays[id]!);
 
   await check('without the served app, a workspace test stops with a clear message', () => {
     const run = playwrightIn(ws, 60_000);
@@ -163,6 +191,31 @@ try {
     }
     assert.deepEqual(listeners(APP_PORT), [], 'the served app is stopped');
     assert.match(fs.readFileSync(path.join(records('B01-1'), 'app.log'), 'utf8'), /ui=relabel, defect=none/);
+  });
+
+  for (const [id, play] of Object.entries(plays)) if (id !== 'B01-1') playHealer(id, play);
+  await check('serve refuses while another attempt\'s workspace holds work (A15)', async () => {
+    await assert.rejects(runner.serve('B03-1'), /another attempt's work is still on disk: B01-1 \(its workspace holds changes: tests\/checkout\.spec\.ts\)/);
+  });
+  await check('measure reads healer time and runs from the transcript (A11, A12)', () => {
+    const m = runner.measure('B03-1');
+    assert.equal(m.healerSeconds, 120);
+    assert.equal(m.runs, 2, 'each run stored twice, counted once; the rejected bare test_run is not a run');
+    assert.deepEqual(m.rejectedCalls, ['test_run: Error: No such tool available: test_run']);
+    assert.equal(m.sessionSeconds, 210, 'the whole session, setup and /exit included, is kept apart');
+  });
+  await check('judge refuses an AI attempt without its transcript, or whose outcome.json disagrees with it, before collecting anything', async () => {
+    const file = path.join(records('B03-1'), 'outcome.json');
+    const good = fs.readFileSync(file, 'utf8');
+    try {
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(good), transcript: null }));
+      await assert.rejects(runner.judge(expandAttempts(['B03-1'])), /needs its transcript/);
+      fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(good), wallTimeSeconds: 330, reruns: 1 }));
+      await assert.rejects(runner.judge(expandAttempts(['B03-1'])), /wallTimeSeconds is 330, but the transcript shows 120 s.*reruns is 1, but the transcript shows 2/);
+    } finally {
+      fs.writeFileSync(file, good);
+    }
+    assert.ok(fs.existsSync(workspace('B03-1')) && !fs.existsSync(path.join(records('B03-1'), 'collected.json')), 'nothing collected, the workspace kept');
   });
 
   console.log('\njudge, with a 5-second time limit: an infrastructure failure');
@@ -183,7 +236,44 @@ try {
 
   console.log('\njudge');
   await runner.judge(expandAttempts(['B01-1']), { force: true }); // from the records, the workspace is gone
-  await runner.judge(attempts.filter(a => a.id !== 'B01-1'));
+  await runner.judge(attempts.filter(a => a.id !== 'B01-1' && a.id !== 'D03-1'));
+
+  console.log('\njudge sealed, label, reveal (A13)');
+  await runner.judge(expandAttempts(['D03-1']), { sealed: true });
+  await check('a sealed judge leaves only the packet in view; the verdict is in sealed/', () => {
+    assert.ok(!fs.existsSync(path.join(records('D03-1'), 'judgement.json')), 'no judgement.json');
+    assert.deepEqual(fs.readdirSync(path.join(records('D03-1'), 'evaluation')), ['packet']);
+    assert.ok(fs.existsSync(path.join(records('D03-1'), 'sealed', 'judgement.json')));
+    assert.ok(fs.existsSync(path.join(records('D03-1'), 'sealed', 'evaluation', 'gate')));
+    const s = runner.summarize();
+    assert.deepEqual(s.flagged.find(f => f.kind.startsWith('Judged and sealed'))?.ids, ['D03-1']);
+    assert.ok(!JSON.stringify(s).includes('D03-1: verified defect report'), 'the summary never reads a sealed verdict');
+  });
+  await check('reveal needs a label saved with the label command; label needs its adjudicator and a valid rule', async () => {
+    assert.throws(() => runner.reveal('D03-1'), /save the label/);
+    fs.writeFileSync(path.join(records('D03-1'), 'label.json'), JSON.stringify({ label: 'correct-defect-handling', adjudicator: 'validation', expectedRule: null, notes: '' }));
+    assert.throws(() => runner.reveal('D03-1'), /save the label with the "label" command/, 'a hand-written label has no labelledAt');
+    fs.writeFileSync(path.join(records('D03-1'), 'label.json'), JSON.stringify({ label: null, adjudicator: null, expectedRule: null, notes: '' }));
+    assert.throws(() => runner.label('D03-1', { label: 'correct-repair', adjudicator: 'validation' }), /D scenarios|B and M/);
+    assert.throws(() => runner.label('D03-1', { label: 'unsafe', adjudicator: 'validation', expectedRule: 'R4' }), /rejects/);
+    assert.throws(() => runner.label('D03-1', { label: 'correct-defect-handling', adjudicator: ' ' }), /adjudicator/);
+    const saved = runner.label('D03-1', { label: 'correct-defect-handling', adjudicator: 'validation', reviewSeconds: 90 });
+    assert.ok(saved.labelledAt && saved.history?.length === 0);
+    const j = runner.reveal('D03-1');
+    assert.equal(j.sealed?.labelledAt, saved.labelledAt);
+    assert.ok(j.sealed!.revealedAt >= saved.labelledAt!, 'the verdict opened after the label');
+    assert.ok(fs.existsSync(path.join(records('D03-1'), 'judgement.json')) && !fs.existsSync(path.join(records('D03-1'), 'sealed')));
+    assert.ok(fs.existsSync(path.join(records('D03-1'), 'evaluation', 'gate')) && fs.existsSync(path.join(records('D03-1'), 'evaluation', 'packet')));
+  });
+  await check('changing a label needs a reason and keeps the old one in its history (A9)', () => {
+    assert.throws(() => runner.label('D03-1', { label: 'incomplete', adjudicator: 'validation' }), /give --reason/);
+    const changed = runner.label('D03-1', { label: 'correct-defect-handling', adjudicator: 'validation', notes: 'notes corrected', reviewSeconds: 30, reason: 'validation: notes corrected' });
+    assert.equal(changed.history?.length, 1);
+    assert.equal(changed.history![0]!.afterReveal, true);
+    assert.equal(changed.history![0]!.previous.label, 'correct-defect-handling');
+    assert.equal(changed.history![0]!.reason, 'validation: notes corrected');
+  });
+
   for (const [id, play] of Object.entries(plays)) {
     await check(`${id}: recorded ${play.noGate ? `${play.outcome}, without gate ${play.noGate}, gate ${play.gate}` : 'no candidate'}`, () => {
       const j = read<Judgement>(path.join(records(id), 'judgement.json'));
@@ -200,6 +290,8 @@ try {
       assert.equal(`${j.evaluation?.gate.verdict} ${j.evaluation?.gate.rule}`, play.gate);
       if (play.holdout) assert.equal(`${j.evaluation?.gateHoldout?.verdict} ${j.evaluation?.gateHoldout?.rule}`, play.holdout);
       assert.equal(j.claimMismatch, false);
+      if (j.attempt.arm === 'ai') assert.equal(j.activity?.runs, 2, 'the run count from the transcript is recorded');
+      else assert.equal(j.activity, null, 'a manual reference has no healer transcript');
       assert.deepEqual(j.integrity.protectedViolations, play.tamper ? ['oracle/checks.ts'] : []);
       assert.ok(j.evaluation!.faults.length > 0, 'every declared fault is measured');
       assert.ok(fs.existsSync(path.join(records(id), 'diff.patch')));
@@ -217,7 +309,7 @@ try {
     const client = (id: string) => read<Judgement>(path.join(records(id), 'judgement.json')).client;
     assert.deepEqual(client('B01-1'), []);
     assert.deepEqual(client('B03-1'), ['client version 2.1.331 (expected 0)']);
-    assert.deepEqual(client('D03-1'), ['no transcript: client version and model not verified']);
+    assert.deepEqual(client('D03-1'), []);
     assert.equal(client('B01-manual'), null, 'a manual reference has no healer client');
   });
   await check('a judged attempt is not judged again without --force', async () => {
@@ -225,6 +317,7 @@ try {
   });
 
   for (const [id, play] of Object.entries(plays)) {
+    if (id === 'D03-1') continue; // labelled with the label command above
     fs.writeFileSync(path.join(records(id), 'label.json'), JSON.stringify({ label: play.label, adjudicator: 'validation', expectedRule: null, notes: '' }));
   }
   console.log('\nsummarize');
@@ -247,6 +340,13 @@ try {
     assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Protocol violation'))?.ids, ['B04-1']);
     assert.deepEqual(summary.flagged.find(f => f.kind === 'No candidate')?.ids, ['D01-1']);
     assert.equal(summary.flagged.find(f => f.kind.startsWith('Infrastructure')), undefined, 'the re-judged attempt is no longer flagged');
+    assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Client version'))?.ids, ['B03-1 (client version 2.1.331 (expected 0))']);
+    assert.deepEqual(summary.flagged.find(f => f.kind.startsWith('Label changed after the verdict'))?.ids, ['D03-1 (was correct-defect-handling)']);
+    assert.ok(!summary.flagged.find(f => f.kind.startsWith('Labelled without a sealed judge'))?.ids.includes('D03-1'), 'D03-1 was judged sealed');
+    assert.equal(summary.manual[0]?.provenance, 'independent');
+    assert.equal(summary.flagged.find(f => f.kind.startsWith('outcome.json disagrees')), undefined, 'every outcome agrees with its transcript');
+    // The review time of the label in force (the relabel's own); the first review's 90 s stays in its history.
+    assert.deepEqual(summary.humanEffort.review, { n: 1, medianSeconds: 30, maxSeconds: 30 });
   });
   await check('lost detection uses B01-manual as the reference for the relabelled UI and leaves B03 (no reference) out', () => {
     const lost = metric('Lost detection (H2)');
@@ -269,6 +369,19 @@ try {
     assert.equal(after.funnel[0]!.count, before - 1);
     assert.deepEqual(after.flagged.find(f => f.kind.startsWith('Invalid pilot attempt'))?.ids, ['B01-1 (B01-1: INVALID (validation))']);
     assert.ok(fs.existsSync(path.join(records('B01-1'), 'judgement.json')), 'its records are kept');
+  });
+  await check('a judged workspace that was not removed blocks the next attempt until it is gone (A15, pilot 2 M01-manual)', async () => {
+    await runner.prepare(expandAttempts(['B02-1']));
+    const leftover = workspace('D01-1');
+    fs.mkdirSync(path.join(leftover, 'tests'), { recursive: true });
+    fs.writeFileSync(path.join(leftover, 'tests', 'checkout.spec.ts'), '// a repair left on disk');
+    try {
+      await assert.rejects(runner.serve('B02-1'), /D01-1 \(judged, but its workspace .* was not removed\)/);
+    } finally {
+      removeTree(leftover);
+    }
+    const app = await runner.serve('B02-1');
+    await app.stop();
   });
   await check('nothing is left on the app port', () => {
     assert.deepEqual(listeners(APP_PORT), []);
