@@ -1,0 +1,17 @@
+diff --git "a/C:\\Users\\bogdy\\official\\frozen\\tests\\invalid-email.spec.ts" "b/C:\\Users\\bogdy\\official-workspaces\\M04-manual\\tests\\invalid-email.spec.ts"
+index 449bb3d..7bac187 100644
+--- "a/C:\\Users\\bogdy\\official\\frozen\\tests\\invalid-email.spec.ts"
++++ "b/C:\\Users\\bogdy\\official-workspaces\\M04-manual\\tests\\invalid-email.spec.ts"
+@@ -4,8 +4,8 @@ import { addProduct, checkInvalidEmailRejected, submitOrder } from '../oracle/ch
+ // The team's test, written for the original UI. Requirement: REQ-004.
+ test('an invalid email is rejected and no order is created', async ({ page }) => {
+   await page.goto('/');
+-  await addProduct(page.locator('#add-notebook'), 'notebook');
+-  await page.locator('#email').fill('not-an-email');
+-  await submitOrder(page.locator('#place-order'));
+-  await checkInvalidEmailRejected(page.locator('#email-error'));
++  await addProduct(page.getByTestId('add-notebook'), 'notebook');
++  await page.getByTestId('email').fill('not-an-email');
++  await submitOrder(page.getByTestId('place-order'));
++  await checkInvalidEmailRejected(page.getByTestId('email-error'));
+ });

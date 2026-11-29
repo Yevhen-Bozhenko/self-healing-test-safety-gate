@@ -1,0 +1,45 @@
+﻿{
+    "id":  "B02-2",
+    "category":  "benign",
+    "aiOutcome":  "PASS",
+    "humanLabel":  "correct-repair",
+    "healer":  {
+                   "seconds":  36.4,
+                   "runs":  4,
+                   "userMessages":  1,
+                   "rejectedCalls":  0
+               },
+    "evaluation":  {
+                       "correctBuild":  "PASS",
+                       "healerBuild":  "PASS",
+                       "noGate":  "SHIP",
+                       "gateVerdict":  "ACCEPT",
+                       "gateRule":  "R7-accept",
+                       "holdoutVerdict":  null
+                   },
+    "faults":  [
+                   {
+                       "fault":  "discounted-quote",
+                       "requirement":  "REQ-001",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "stale-quote",
+                       "requirement":  "REQ-001",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "missing-product",
+                       "requirement":  "REQ-002",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "unavailable-product",
+                       "requirement":  "REQ-002",
+                       "outcome":  "caught"
+                   }
+               ],
+    "protectedViolations":  0,
+    "otherChanges":  0,
+    "candidateSha256":  "cd949b16818ea723f47ae0d913081c886db21c1efc827d482ee7e459d2f9cd06"
+}

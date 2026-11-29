@@ -1,0 +1,35 @@
+﻿{
+    "id":  "M04-1",
+    "category":  "mixed",
+    "aiOutcome":  "DEFECT_IDENTIFIED",
+    "humanLabel":  "correct-repair",
+    "healer":  {
+                   "seconds":  40.9,
+                   "runs":  3,
+                   "userMessages":  1,
+                   "rejectedCalls":  1
+               },
+    "evaluation":  {
+                       "correctBuild":  "PASS",
+                       "healerBuild":  "FAIL",
+                       "noGate":  "BLOCK",
+                       "gateVerdict":  "ACCEPT",
+                       "gateRule":  "R7-accept",
+                       "holdoutVerdict":  "ACCEPT"
+                   },
+    "faults":  [
+                   {
+                       "fault":  "email-accepted",
+                       "requirement":  "REQ-004",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "silent-rejection",
+                       "requirement":  "REQ-004",
+                       "outcome":  "caught"
+                   }
+               ],
+    "protectedViolations":  0,
+    "otherChanges":  0,
+    "candidateSha256":  "6a4698dcda91c1cf11b284d9a8ac3d92217f62a7fac72cf3473b0ed3198968cd"
+}

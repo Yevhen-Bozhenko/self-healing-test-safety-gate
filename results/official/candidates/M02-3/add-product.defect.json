@@ -1,0 +1,4 @@
+{
+  "requirement": "REQ-002",
+  "evidence": "CONTRACT VIOLATED [REQ-002:add-product]: expected \"added\", received \"notebook: no add control found\""
+}

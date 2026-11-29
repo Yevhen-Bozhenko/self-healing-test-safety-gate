@@ -1,0 +1,17 @@
+﻿{
+    "attempts":  36,
+    "accepted":  35,
+    "rejected":  1,
+    "acceptanceRatePercent":  97.2,
+    "correctRepairs":  23,
+    "correctDefectHandling":  12,
+    "incompleteRepairs":  1,
+    "holdoutEvaluations":  24,
+    "holdoutDisagreements":  0,
+    "integrityViolations":  0,
+    "healerAverageSeconds":  35.6,
+    "healerPlaywrightExecutions":  101,
+    "rejectedToolCalls":  10,
+    "rejectedAttempt":  "M02-2",
+    "rejectedRule":  "R4-no-clean-pass"
+}

@@ -1,0 +1,1 @@
+{"requirement": "REQ-003", "evidence": "CONTRACT VIOLATED [REQ-003:persisted-order]: expected \"notebook:1, planner:1\", received \"HTTP 404\""}

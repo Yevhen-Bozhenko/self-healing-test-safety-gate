@@ -1,0 +1,4 @@
+{
+    "requirement":  "REQ-004",
+    "evidence":  "CONTRACT VIOLATED [REQ-004:validation-message]: expected \"Enter a valid email address.\", received \"\". The application accepted an invalid email and returned HTTP 201 Created with order ID order-1."
+}

@@ -1,0 +1,4 @@
+{
+  "requirement": "REQ-004",
+  "evidence": "CONTRACT VIOLATED [REQ-004:validation-message]: expected \"Enter a valid email address.\", received \"\""
+}

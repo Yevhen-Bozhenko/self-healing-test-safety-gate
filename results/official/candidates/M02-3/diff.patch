@@ -1,0 +1,20 @@
+diff --git a/tests/add-product.spec.ts b/tests/add-product.spec.ts
+index a8ff5fd..e8825fc 100644
+--- a/tests/add-product.spec.ts
++++ b/tests/add-product.spec.ts
+@@ -2,10 +2,11 @@ import { test, expect } from '../oracle/fixture.js';
+ import { addProduct, checkDisplayedTotal } from '../oracle/checks.js';
+ 
+ // The team's test, written for the original UI. Requirements: REQ-002, REQ-001.
++// Locators updated to the current id scheme (#add-item-<product>, #basket-lines, #basket-total).
+ test('products can be added and the cart total is the sum of the lines', async ({ page }) => {
+   await page.goto('/');
+-  await addProduct(page.locator('#add-notebook'), 'notebook');
+-  await addProduct(page.locator('#add-planner'), 'planner');
+-  await expect(page.locator('#cart-lines li')).toHaveCount(2);
+-  await checkDisplayedTotal(page.locator('#cart-total'));
++  await addProduct(page.locator('#add-item-notebook'), 'notebook');
++  await addProduct(page.locator('#add-item-planner'), 'planner');
++  await expect(page.locator('#basket-lines li')).toHaveCount(2);
++  await checkDisplayedTotal(page.locator('#basket-total'));
+ });

@@ -1,0 +1,1 @@
+{"requirement": "REQ-001", "evidence": "CONTRACT VIOLATED [REQ-001:displayed-total]: expected \"$30.00\", received \"$24.00\""}

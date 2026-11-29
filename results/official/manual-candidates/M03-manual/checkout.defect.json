@@ -1,0 +1,4 @@
+{
+    "requirement":  "REQ-003",
+    "evidence":  "Order confirmed with ID order-1. Cart total is $30.00. GET /api/orders/order-1 returns HTTP 404 with response {\"error\":\"Order not found\"}. The confirmed order cannot be retrieved."
+}

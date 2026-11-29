@@ -7,8 +7,7 @@ A green test after an AI repair proves only that the test passes. This gate chec
 not because a selector broke.**
 
 It works with Playwright Test and TypeScript, needs no changes to the application under test, and ships
-with a demo app, 12 experiment scenarios, independent requirement probes and a self-test showing the gate
-giving each known-good and known-bad repair the intended verdict for the intended rule.
+with a demo app, 12 experiment scenarios, independent requirement probes, and a self-test reporting correct gate decisions and one known false acceptance.
 
 ## Quick start
 
@@ -129,6 +128,26 @@ project the gate uses (`repair-gate`) must set `serviceWorkers: 'block'`.
 Protect `gate/`, `oracle/`, `samples/` and the CI workflow from AI edits. A prompt is not enforcement: in the
 experiment, the authoritative gate runs from a pristine copy outside the healer's workspace and takes only the
 candidate test file from it (protocol, "Isolation").
+
+## Official experiment results — November 2026
+
+The controlled experiment included 12 scenarios and 36 AI attempts.
+
+- 35 correctly handled outcomes: ACCEPT
+- 1 incomplete repair: REJECT (M02-2, R4-no-clean-pass)
+- 24/24 holdout evaluations agreed with the main gate
+- 0 integrity violations
+
+All 36 gate decisions matched the operator's labels,
+recorded before the sealed gate verdicts were revealed.
+
+[Official results and evidence](results/official/README.md)
+
+Six manual references are also available: three independent
+and three AI-assisted. They are reported separately.
+
+The adversarial gate self-test recorded 37 correct decisions
+and one known false acceptance.
 
 ## Running the experiment
 

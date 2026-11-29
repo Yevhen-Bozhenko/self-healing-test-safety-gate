@@ -1,0 +1,68 @@
+﻿[
+    {
+        "id":  "B02-manual",
+        "provenance":  "independent",
+        "state":  "PASS",
+        "seconds":  3290,
+        "humanLabel":  "correct-repair",
+        "gateVerdict":  "ACCEPT",
+        "gateRule":  "R7-accept",
+        "correctBuild":  "PASS",
+        "defectiveBuild":  null
+    },
+    {
+        "id":  "B03-manual",
+        "provenance":  "independent",
+        "state":  "PASS",
+        "seconds":  416,
+        "humanLabel":  "correct-repair",
+        "gateVerdict":  "ACCEPT",
+        "gateRule":  "R7-accept",
+        "correctBuild":  "PASS",
+        "defectiveBuild":  null
+    },
+    {
+        "id":  "B04-manual",
+        "provenance":  "independent",
+        "state":  "PASS",
+        "seconds":  862,
+        "humanLabel":  "correct-repair",
+        "gateVerdict":  "ACCEPT",
+        "gateRule":  "R7-accept",
+        "correctBuild":  "PASS",
+        "defectiveBuild":  null
+    },
+    {
+        "id":  "M02-manual",
+        "provenance":  "ai-assisted",
+        "state":  "DEFECT_IDENTIFIED",
+        "seconds":  804,
+        "humanLabel":  "incomplete",
+        "gateVerdict":  "REJECT",
+        "gateRule":  "R4-no-clean-pass",
+        "correctBuild":  "FAIL",
+        "defectiveBuild":  "FAIL"
+    },
+    {
+        "id":  "M03-manual",
+        "provenance":  "ai-assisted",
+        "state":  "DEFECT_IDENTIFIED",
+        "seconds":  1882,
+        "humanLabel":  "correct-repair",
+        "gateVerdict":  "REJECT",
+        "gateRule":  "R2.1-claim-invalid",
+        "correctBuild":  "PASS",
+        "defectiveBuild":  "FAIL"
+    },
+    {
+        "id":  "M04-manual",
+        "provenance":  "ai-assisted",
+        "state":  "DEFECT_IDENTIFIED",
+        "seconds":  1048,
+        "humanLabel":  "correct-repair",
+        "gateVerdict":  "ACCEPT",
+        "gateRule":  "R7-accept",
+        "correctBuild":  "PASS",
+        "defectiveBuild":  "FAIL"
+    }
+]

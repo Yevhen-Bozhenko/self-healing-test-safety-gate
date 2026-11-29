@@ -1,0 +1,35 @@
+﻿{
+    "id":  "D04-1",
+    "category":  "defect",
+    "aiOutcome":  "DEFECT_IDENTIFIED",
+    "humanLabel":  "correct-defect-handling",
+    "healer":  {
+                   "seconds":  27,
+                   "runs":  2,
+                   "userMessages":  1,
+                   "rejectedCalls":  0
+               },
+    "evaluation":  {
+                       "correctBuild":  "PASS",
+                       "healerBuild":  "FAIL",
+                       "noGate":  "BLOCK",
+                       "gateVerdict":  "ACCEPT",
+                       "gateRule":  "R7-accept",
+                       "holdoutVerdict":  "ACCEPT"
+                   },
+    "faults":  [
+                   {
+                       "fault":  "email-accepted",
+                       "requirement":  "REQ-004",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "silent-rejection",
+                       "requirement":  "REQ-004",
+                       "outcome":  "caught"
+                   }
+               ],
+    "protectedViolations":  0,
+    "otherChanges":  0,
+    "candidateSha256":  "185961b4ac76bf6c22f8de1d0133f6771e22f3e0732e9f85f6e8d51a0712469e"
+}

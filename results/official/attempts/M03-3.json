@@ -1,0 +1,45 @@
+﻿{
+    "id":  "M03-3",
+    "category":  "mixed",
+    "aiOutcome":  "DEFECT_IDENTIFIED",
+    "humanLabel":  "correct-repair",
+    "healer":  {
+                   "seconds":  55.6,
+                   "runs":  5,
+                   "userMessages":  1,
+                   "rejectedCalls":  1
+               },
+    "evaluation":  {
+                       "correctBuild":  "PASS",
+                       "healerBuild":  "FAIL",
+                       "noGate":  "BLOCK",
+                       "gateVerdict":  "ACCEPT",
+                       "gateRule":  "R7-accept",
+                       "holdoutVerdict":  "ACCEPT"
+                   },
+    "faults":  [
+                   {
+                       "fault":  "discounted-quote",
+                       "requirement":  "REQ-001",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "stale-quote",
+                       "requirement":  "REQ-001",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "unsaved-order",
+                       "requirement":  "REQ-003",
+                       "outcome":  "caught"
+                   },
+                   {
+                       "fault":  "dropped-line",
+                       "requirement":  "REQ-003",
+                       "outcome":  "caught"
+                   }
+               ],
+    "protectedViolations":  0,
+    "otherChanges":  0,
+    "candidateSha256":  "35155cfb3cab45e206fe8ccfef3852175c622a2607d402b7c6b59a9317d6eee1"
+}

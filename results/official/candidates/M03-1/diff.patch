@@ -1,0 +1,13 @@
+diff --git a/tests/checkout.spec.ts b/tests/checkout.spec.ts
+index ac673a4..8b62bbd 100644
+--- a/tests/checkout.spec.ts
++++ b/tests/checkout.spec.ts
+@@ -6,7 +6,7 @@ test('checkout shows the order total and saves the order', async ({ page, reques
+   await page.goto('/');
+   await addProduct(page.locator('#add-notebook'), 'notebook');
+   await addProduct(page.locator('#add-planner'), 'planner');
+-  await checkDisplayedTotal(page.locator('#cart .total'));
++  await checkDisplayedTotal(page.getByRole('complementary', { name: 'Order summary' }).locator('#cart-total'));
+   await page.locator('#email').fill('buyer@example.com');
+   await submitOrder(page.getByRole('button', { name: 'Place order' }));
+   await expect(page.locator('#order-message')).toHaveText('Order confirmed');
