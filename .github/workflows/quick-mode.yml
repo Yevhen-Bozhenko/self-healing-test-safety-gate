@@ -11,8 +11,8 @@ jobs:
     env:
       SPIKE: quick/spike/plain
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: npm
@@ -39,7 +39,7 @@ jobs:
           left=$(pgrep -af 'chrome|headless_shell|playwright test|safety-gate-quick|demo-app/server' | grep -v pgrep || true)
           if [ -n "$left" ]; then echo "Left running:"; echo "$left"; exit 1; fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: quick-mode-report
