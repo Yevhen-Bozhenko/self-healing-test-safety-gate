@@ -14,5 +14,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["demo-app", "experiment", "gate", "oracle", "samples", "tests", "playwright.config.ts"]
+  "include": ["demo-app", "experiment", "gate", "oracle", "samples", "tests", "playwright.config.ts", "quick"]
 }

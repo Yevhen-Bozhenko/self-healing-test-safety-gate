@@ -8,6 +8,9 @@
   "engines": {
     "node": ">=22.13"
   },
+  "bin": {
+    "safety-gate": "quick/bin.mjs"
+  },
   "scripts": {
     "typecheck": "tsc",
     "test:unit": "node --import tsx --test \"gate/**/*.test.ts\" \"oracle/**/*.test.ts\" \"experiment/**/*.test.ts\"",
@@ -16,14 +19,18 @@
     "verify": "node --import tsx gate/cli.ts",
     "demo": "node --import tsx demo-app/server.ts",
     "adjudicate": "node --import tsx demo-app/adjudicate.ts",
-    "check": "npm run typecheck && npm run test:unit && npm run test:processes && npm run selftest",
+    "check": "npm run typecheck && npm run test:unit && npm run test:quick && npm run test:processes && npm run selftest",
     "experiment": "node --import tsx experiment/cli.ts",
-    "validate:runner": "node --import tsx experiment/validate.ts"
+    "validate:runner": "node --import tsx experiment/validate.ts",
+    "test:quick": "node --import tsx --test \"quick/**/*.test.ts\"",
+    "quick": "node quick/bin.mjs quick"
+  },
+  "dependencies": {
+    "tsx": "^4.20.0"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",
     "@types/node": "^22.0.0",
-    "tsx": "^4.20.0",
     "typescript": "^5.8.0"
   }
 }

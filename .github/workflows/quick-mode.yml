@@ -1,0 +1,83 @@
+name: Quick Mode
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  demo:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SPIKE: quick/spike/plain
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      - name: Quick Mode unit tests
+        run: npm run test:quick
+
+      # The spike config's webServer starts and stops the demo app in every Playwright run, as in a user's CI.
+      - name: Run Quick Mode on the demo spike tests
+        working-directory: ${{ env.SPIKE }}
+        run: node ../../bin.mjs quick
+
+      - name: Fail if Quick Mode left its temporary config behind
+        if: always()
+        run: |
+          left=$(find "$SPIKE" -maxdepth 1 -name '.safety-gate-quick-*')
+          if [ -n "$left" ]; then echo "Temporary config left behind: $left"; exit 1; fi
+
+      # Playwright stops the demo app after each run, so nothing (the app included) should be running here.
+      - name: Fail if processes were left running
+        if: always()
+        run: |
+          left=$(pgrep -af 'chrome|headless_shell|playwright test|safety-gate-quick|demo-app/server' | grep -v pgrep || true)
+          if [ -n "$left" ]; then echo "Left running:"; echo "$left"; exit 1; fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quick-mode-report
+          path: ${{ env.SPIKE }}/safety-gate-quick/report.md
+          if-no-files-found: error
+
+      - name: Ctrl+C cleanup on Linux (SIGINT mid-run)
+        if: always()
+        working-directory: ${{ env.SPIKE }}
+        run: |
+          set -m   # own process group, so the background job doesn't ignore SIGINT
+          node ../../bin.mjs quick > sigint.log 2>&1 &
+          pid=$!
+          sleep 20
+          kill -INT $pid
+          code=0; wait $pid || code=$?
+          echo "Quick Mode exit code after SIGINT: $code"
+          sleep 3
+          left=$(find . -maxdepth 1 -name '.safety-gate-quick-*')
+          procs=$(pgrep -af 'chrome|headless_shell|playwright test|safety-gate-quick|@playwright/test/cli|demo-app/server' | grep -v pgrep || true)
+          if [ -n "$left" ] || [ -n "$procs" ]; then
+            cat sigint.log; echo "Config left: $left"; echo "Processes left: $procs"; exit 1
+          fi
+
+      - name: Termination cleanup on Linux (SIGTERM mid-run)
+        if: always()
+        working-directory: ${{ env.SPIKE }}
+        run: |
+          set -m   # own process group, like the SIGINT step
+          node ../../bin.mjs quick > sigterm.log 2>&1 &
+          pid=$!
+          sleep 20
+          kill -TERM $pid
+          code=0; wait $pid || code=$?
+          echo "Quick Mode exit code after SIGTERM: $code"
+          sleep 3
+          left=$(find . -maxdepth 1 -name '.safety-gate-quick-*')
+          procs=$(pgrep -af 'chrome|headless_shell|playwright test|safety-gate-quick|@playwright/test/cli|demo-app/server' | grep -v pgrep || true)
+          if [ -n "$left" ] || [ -n "$procs" ]; then
+            cat sigterm.log; echo "Config left: $left"; echo "Processes left: $procs"; exit 1
+          fi

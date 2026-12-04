@@ -129,6 +129,19 @@ Protect `gate/`, `oracle/`, `samples/` and the CI workflow from AI edits. A prom
 experiment, the authoritative gate runs from a pristine copy outside the healer's workspace and takes only the
 candidate test file from it (protocol, "Isolation").
 
+## Quick Mode (preview)
+
+Quick Mode checks whether an existing Playwright suite notices when the app's API answers go wrong, with no changes
+to the tests or the config. It runs the suite through a local proxy, breaks one JSON API endpoint's answers at a time,
+and reports which tests still pass. It is a screening run, not the gate described above, and never returns ACCEPT.
+
+```bash
+npx github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+```
+
+Requirements, how to read the results and the main limitations: [quick/README.md](quick/README.md). Options, the
+output folder, process cleanup and troubleshooting: [quick/DETAILS.md](quick/DETAILS.md).
+
 ## Official experiment results — November 2026
 
 The controlled experiment included 12 scenarios and 36 AI attempts.
@@ -283,6 +296,7 @@ demo-app/     the demo application under test and the adjudication reader
 tests/        the team's starting tests (written for the original UI)
 samples/      known-good and known-bad repairs + the gate self-test
 docs/         experiment protocol, healer prompt template
+quick/        Quick Mode (preview): proxy, temporary config, lifecycle reporter, report (+ unit tests, spikes)
 ```
 
 ## Limits
