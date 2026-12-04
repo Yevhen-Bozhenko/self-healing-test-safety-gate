@@ -6,7 +6,7 @@ import { describeItem, endpointOf, mutate, redactUrl } from './faults.js';
 import { posixKillPlan, stopCommands, treeOf, type ProcessInfo } from './processes.js';
 import type { ProxyEvent } from './proxy.js';
 import type { RunData, TestRecord } from './run.js';
-import { toMarkdown, UNSUPPORTED, type QuickReport } from './report.js';
+import { groupWeakness, progressLine, terminalSummary, toMarkdown, UNSUPPORTED, type QuickReport } from './report.js';
 import { BROWSER_OF_SOURCE } from './temp-config.js';
 
 // ---- faults ----
@@ -188,6 +188,28 @@ test('the report lists weakness candidates first, counts NOT_EXERCISED without r
   assert.doesNotMatch(md, /title-n/);
   assert.match(md, /NOT_EXERCISED: 1/);
   assert.match(md, /Projects not run[\s\S]*`firefox`/);
+});
+
+test('weakness candidates are grouped by fault and endpoint, one item per cause, largest first', () => {
+  const E2 = 'GET http://h/b';
+  const r = (test: string, endpoint: string, fault: Result['fault'], outcome: Result['outcome'] = 'WEAKNESS_CANDIDATE') =>
+    ({ test, endpoint, fault, outcome, detail: `passed although its answer changed: change-${test}`, title: `title-${test}` });
+  const results = [r('a', E, 'drop-item'), r('b', E2, 'http-500'), r('c', E2, 'http-500'), r('d', E2, 'drop-item', 'DETECTED'), r('e', E, 'http-500')];
+  const groups = groupWeakness(results);
+  assert.deepEqual(groups.map(g => [g.fault, g.endpoint, g.results.map(x => x.test)]), [['http-500', E2, ['b', 'c']], ['drop-item', E, ['a']], ['http-500', E, ['e']]]);
+  const report: QuickReport = {
+    tool: 'safety-gate-quick-mode', preview: true, config: 'c', warnings: [],
+    baseline: { tests: 5, passed: 5, failed: [], expectedFailures: [], skipped: 0, seconds: 0 },
+    interception: { requests: 1, jsonRequests: 1, attributed: 1, unattributed: 0, endpoints: 2 },
+    runs: [], skippedRuns: [], unsupported: [...UNSUPPORTED], projectsNotRun: [], firstFindingSeconds: 3, totalSeconds: 9, results,
+  };
+  const md = toMarkdown(report);
+  assert.match(md, /## Weakness candidates \(4 in 3 groups\)/);
+  assert.match(md, new RegExp(`### http-500 on \`${E2}\`: 2 tests still passed\\n\\nFirst change seen: change-b\\n\\n- title-b\\n- title-c`));
+  const term = terminalSummary(report, 'report.md', []);
+  assert.match(term, new RegExp(`http-500 on ${E2}: 2 tests still passed`));
+  assert.equal(term.match(/http-500 on GET http:\/\/h\/b/g)!.length, 1);
+  assert.equal(progressLine(2, 5, { endpoint: E2, fault: 'http-500' }, results, 98.2), `  [2/5] http-500 on ${E2}: 4 weakness candidates, 1 failed (to confirm), 0 inconclusive (98 s)`);
 });
 
 // ---- processes ----

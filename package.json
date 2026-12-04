@@ -11,6 +11,15 @@
   "bin": {
     "safety-gate": "quick/bin.mjs"
   },
+  "files": [
+    "quick/*.mjs",
+    "quick/*.ts",
+    "!quick/*.test.ts",
+    "quick/README.md",
+    "quick/DETAILS.md",
+    "gate/classify.ts",
+    "gate/runtime.ts"
+  ],
   "scripts": {
     "typecheck": "tsc",
     "test:unit": "node --import tsx --test \"gate/**/*.test.ts\" \"oracle/**/*.test.ts\" \"experiment/**/*.test.ts\"",

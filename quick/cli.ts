@@ -13,7 +13,7 @@ import { attributeRun, classify, endpointUsage, planRuns, unstableTests, type Re
 import { DEFAULT_ATTRIBUTION, type AttributionOptions, type Strategy } from './attribution.js';
 import { beginState, findLeftovers, stopAll, stopCommands } from './processes.js';
 import { startProxy, type Proxy, type ProxyEvent } from './proxy.js';
-import { byOutcome, findingLine, terminalSummary, titleOf, toMarkdown, UNSUPPORTED, type QuickReport } from './report.js';
+import { byOutcome, findingLine, progressLine, terminalSummary, titleOf, toMarkdown, UNSUPPORTED, type QuickReport } from './report.js';
 import { runPlaywright, type RunContext, type RunData } from './run.js';
 import { findConfig, removeStale, removeTempConfig, writeTempConfig } from './temp-config.js';
 
@@ -34,6 +34,7 @@ Options:
   --baseline-only     Run the baseline and write the attribution data, without faults
   --attribution <s>   window | latest-started (default: ${DEFAULT_ATTRIBUTION.strategy})
   --margin <ms>       Requests this close to a test boundary stay unattributed (default: ${DEFAULT_ATTRIBUTION.marginMs})
+  --verbose           While the runs go on, print every test's result, not only weakness candidates
   -h, --help          Show this help
 
 After --, --reporter, --config/-c and --retries are refused: Quick Mode sets them itself.
@@ -45,12 +46,13 @@ interface Options {
   out: string;
   baselineOnly: boolean;
   keepReporters: boolean;
+  verbose: boolean;
   attribution: AttributionOptions;
   extra: string[];
 }
 
 function parse(argv: string[]): Options {
-  const opts: Options = { maxRuns: 12, out: 'safety-gate-quick', baselineOnly: false, keepReporters: false, attribution: { ...DEFAULT_ATTRIBUTION }, extra: [] };
+  const opts: Options = { maxRuns: 12, out: 'safety-gate-quick', baselineOnly: false, keepReporters: false, verbose: false, attribution: { ...DEFAULT_ATTRIBUTION }, extra: [] };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     const value = () => {
@@ -64,6 +66,7 @@ function parse(argv: string[]): Options {
     else if (a === '--out') opts.out = value();
     else if (a === '--baseline-only') opts.baselineOnly = true;
     else if (a === '--keep-reporters') opts.keepReporters = true;
+    else if (a === '--verbose') opts.verbose = true;
     else if (a === '--attribution') opts.attribution.strategy = value() as Strategy;
     else if (a === '--margin') opts.attribution.marginMs = Number(value());
     else if (a === '-h' || a === '--help') { process.stdout.write(HELP); process.exit(0); }
@@ -233,29 +236,33 @@ export async function main(argv: string[]): Promise<number> {
   }
 
   const plan = planRuns(usage, passing, proxy.samples, opts.maxRuns - 2);
-  say(`Fault runs planned: ${plan.runs.length} (${plan.skipped.filter(s => s.reason === 'over --max-runs').length} over --max-runs).`);
+  say(`Fault runs planned: ${plan.runs.length} (${plan.skipped.filter(s => s.reason === 'over --max-runs').length} over --max-runs), smallest first.`);
+  // Which runs fit the budget is planRuns' choice; only the order changes: the runs that rerun fewest tests go first,
+  // so the first findings come sooner. The sort is stable, so equal sizes keep planRuns' order.
+  const order = [...plan.runs].sort((a, b) => a.tests.length - b.tests.length);
   const faultRuns: { planned: (typeof plan.runs)[number]; data: RunData }[] = [];
   const runsSummary: QuickReport['runs'] = [{ label: 'baseline', tests: baseline.tests.size, delivered: 0, seconds: baseline.seconds }];
   let n = 0;
   let firstFinding: number | null = null;
   const provisional = new Map<string, string>();
   const key = (r: { test: string; endpoint: string; fault: string }) => `${r.test}|${r.endpoint}|${r.fault}`;
-  for (const planned of plan.runs) {
+  for (const planned of order) {
     n++;
     proxy.setFault({ endpoint: planned.endpoint, fault: planned.fault });
     const list = planned.tests.map(id => baseline.tests.get(id)!.listLine);
     const data = await runPlaywright(ctx, `fault-${String(n).padStart(2, '0')}`, list);
     proxy.setFault(undefined);
     const delivered = data.requests.filter(r => r.delivered).length;
-    say(`  [${n}/${plan.runs.length}] ${planned.fault} on ${planned.endpoint}: ${planned.tests.length} test(s), ${delivered} answer(s) changed, ${data.seconds.toFixed(1)} s`);
     if (delivered === 0) warnings.push(`Fault ${planned.fault} on ${planned.endpoint} was never delivered (no answer was changed in its run).`);
     if (data.errors.length) warnings.push(`Run ${data.label}: ${data.errors[0]}`);
     // Print this run's findings now. A failure is printed as "to confirm": its clean rerun comes after the last run.
     const attributed = attributeRun(data, opts.attribution);
     const now = byOutcome(planned.tests.filter(t => passing.has(t)).map(test => ({ ...classify(test, planned, data, attributed, new Map(), silent), title: titleOf(baseline.tests.get(test), test) })));
+    say(progressLine(n, order.length, planned, now, data.seconds));
+    if (opts.verbose) say(`    ${planned.tests.length} test(s) rerun, ${delivered} answer(s) changed, ${data.seconds.toFixed(1)} s`);
     for (const r of now) {
       provisional.set(key(r), r.outcome);
-      say(findingLine(r, r.outcome === 'DETECTED'));
+      if (opts.verbose || r.outcome === 'WEAKNESS_CANDIDATE') say(findingLine(r, r.outcome === 'DETECTED'));
       if (firstFinding === null && (r.outcome === 'DETECTED' || r.outcome === 'WEAKNESS_CANDIDATE')) firstFinding = (Date.now() - began) / 1000;
     }
     faultRuns.push({ planned, data });

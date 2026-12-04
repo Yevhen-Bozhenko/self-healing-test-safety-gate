@@ -83,6 +83,16 @@ export function toMarkdown(report: QuickReport): string {
   for (const section of SECTIONS) {
     const rows = report.results.filter(r => r.outcome === section.outcome);
     if (!rows.length) continue;
+    if (section.outcome === 'WEAKNESS_CANDIDATE') {
+      const groups = groupWeakness(rows);
+      lines.push(`## ${section.heading} (${rows.length} in ${plural(groups.length, 'group', 'groups')})`, '', `${section.intro} Grouped by fault and endpoint: one group is one cause. Each test's own evidence is in report.json.`, '');
+      for (const g of groups) {
+        lines.push(`### ${g.fault} on \`${g.endpoint}\`: ${plural(g.results.length, 'test', 'tests')} still passed`, '', `First change seen: ${firstChange(g).replace(/\n/g, ' ')}`, '');
+        for (const r of g.results) lines.push(`- ${r.title.replace(/\n/g, ' ')}`);
+        lines.push('');
+      }
+      continue;
+    }
     lines.push(`## ${section.heading} (${rows.length})`, '', section.intro, '', '| Outcome | Test | Endpoint | Fault | Evidence |', '| --- | --- | --- | --- | --- |');
     for (const r of rows) lines.push(`| ${label(r)} | ${cell(r.title)} | \`${r.endpoint}\` | ${r.fault} | ${cell(r.detail)} |`);
     lines.push('');
@@ -114,6 +124,37 @@ export function toMarkdown(report: QuickReport): string {
   return lines.join('\n');
 }
 
+const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+/** One line per fault run, printed when it ends: its provisional counts (failures still wait for the clean rerun). */
+export function progressLine(n: number, total: number, run: { endpoint: string; fault: string }, results: readonly Result[], seconds: number): string {
+  const count = (o: Result['outcome']) => results.filter(r => r.outcome === o).length;
+  return `  [${n}/${total}] ${run.fault} on ${run.endpoint}: ${plural(count('WEAKNESS_CANDIDATE'), 'weakness candidate', 'weakness candidates')}, ${count('DETECTED')} failed (to confirm), ${count('INCONCLUSIVE')} inconclusive (${seconds.toFixed(0)} s)`;
+}
+
+export interface WeaknessGroup<T extends Result> {
+  fault: string;
+  endpoint: string;
+  results: T[];
+}
+
+/** Weakness candidates grouped by (fault, endpoint): one cause, one item. Largest groups first, then in run order. */
+export function groupWeakness<T extends Result>(results: readonly T[]): WeaknessGroup<T>[] {
+  const groups = new Map<string, WeaknessGroup<T>>();
+  for (const r of results) {
+    if (r.outcome !== 'WEAKNESS_CANDIDATE') continue;
+    const k = `${r.fault}|${r.endpoint}`;
+    let g = groups.get(k);
+    if (!g) groups.set(k, (g = { fault: r.fault, endpoint: r.endpoint, results: [] }));
+    g.results.push(r);
+  }
+  return [...groups.values()].sort((a, b) => b.results.length - a.results.length);
+}
+
+const groupHeading = (g: WeaknessGroup<Result>) => `${g.fault} on ${g.endpoint}: ${plural(g.results.length, 'test', 'tests')} still passed`;
+/** The change the first test of a group saw; other tests in the group may have seen other values (see report.json). */
+const firstChange = (g: WeaknessGroup<Result>) => g.results[0]!.detail.replace(/^passed although its answer changed: /, '');
+
 /** One finding as printed while the runs go on. `pending`: a failure still waiting for its clean rerun. */
 export function findingLine(r: Result & { title: string }, pending = false): string {
   const tag = pending ? 'FAILED (to confirm)' : label(r);
@@ -126,8 +167,12 @@ export function terminalSummary(report: QuickReport, reportFile: string, changed
   if (report.warnings.length) out.push('');
   if (report.projectsNotRun.length) out.push(`  NOTICE: Chromium only. Not run, and not in the results: project(s) ${report.projectsNotRun.join(', ')}.`, '');
   const weak = report.results.filter(r => r.outcome === 'WEAKNESS_CANDIDATE');
-  out.push(weak.length ? `  Weakness candidates (${weak.length}), to look at first:` : '  No weakness candidates.');
-  for (const r of weak) out.push(findingLine(r));
+  const groups = groupWeakness(weak);
+  out.push(weak.length ? `  Weakness candidates (${weak.length} in ${plural(groups.length, 'group', 'groups')}), to look at first:` : '  No weakness candidates.');
+  for (const g of groups) {
+    out.push(`  ${groupHeading(g)} (first change seen: ${firstChange(g).slice(0, 120)})`);
+    for (const r of g.results) out.push(`      ${r.title}`);
+  }
   if (changedByConfirm.length) {
     out.push('', '  Failures that the clean rerun did not confirm (now INCONCLUSIVE):');
     for (const r of changedByConfirm) out.push(findingLine(r));

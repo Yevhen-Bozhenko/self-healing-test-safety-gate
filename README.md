@@ -136,7 +136,7 @@ to the tests or the config. It runs the suite through a local proxy, breaks one 
 and reports which tests still pass. It is a screening run, not the gate described above, and never returns ACCEPT.
 
 ```bash
-npx github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
 ```
 
 Requirements, how to read the results and the main limitations: [quick/README.md](quick/README.md). Options, the

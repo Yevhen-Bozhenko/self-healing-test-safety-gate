@@ -22,24 +22,34 @@ From your own project folder (the one with `playwright.config.ts` or `.js`, `.mj
 
 ```bash
 npx playwright install chromium     # skip if your tests already run on this machine
-npx github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
 ```
 
-The `npx github:` command downloads Quick Mode from GitHub into npm's cache; nothing is added to your
-`package.json`. While it runs, findings
-are printed as each fault run ends, weakness candidates first. A failure is shown as `FAILED (to confirm)` until
-Quick Mode has rerun that test once without any fault, at the end. Then open `safety-gate-quick/report.md`.
+The `npx -y github:` command downloads Quick Mode from GitHub into npm's cache (`-y` skips npm's "Ok to proceed?"
+question); nothing is added to your `package.json`. On Windows PowerShell, if you see "running scripts is disabled",
+use `npx.cmd` instead of `npx`, or run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+
+While it runs, Quick Mode prints one line per fault run as it ends, with its counts, for example:
+
+```text
+  [2/5] http-500 on GET http://localhost:3000/todo: 7 weakness candidates, 16 failed (to confirm), 0 inconclusive (98 s)
+```
+
+followed by that run's weakness candidates, one per test. Failures are only counted there: they stay "to confirm"
+until Quick Mode has rerun those tests once without any fault, at the end. `--verbose` prints every test's result
+of every fault run as well. The fault runs that rerun the fewest tests go first, so the first findings come early. At
+the end, weakness candidates are listed grouped by fault and endpoint. Then open `safety-gate-quick/report.md`.
 
 If your config is not in the current folder or has another name, point at it:
 
 ```bash
-npx github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick --config e2e/playwright.config.ts
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick --config e2e/playwright.config.ts
 ```
 
 To try it on part of the suite first, pass Playwright arguments after `--`, and cap the number of Playwright runs:
 
 ```bash
-npx github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick --max-runs 4 -- --grep "checkout"
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick --max-runs 4 -- --grep "checkout"
 ```
 
 Add `safety-gate-quick/` to your `.gitignore`.
@@ -71,6 +81,7 @@ Options:
   --baseline-only     Run the baseline and write the attribution data, without faults
   --attribution <s>   window | latest-started (default: latest-started)
   --margin <ms>       Requests this close to a test boundary stay unattributed (default: 10)
+  --verbose           While the runs go on, print every test's result, not only weakness candidates
   -h, --help          Show this help
 
 After --, --reporter, --config/-c and --retries are refused: Quick Mode sets them itself.
@@ -84,6 +95,9 @@ After --, --reporter, --config/-c and --retries are refused: Quick Mode sets the
 - `--max-runs` counts the baseline, the fault runs and the clean rerun, so it must be at least 3. Fault runs that
   don't fit are listed in the report under "Fault runs not done". Every endpoint gets its first fault before any gets
   a second one.
+- `--verbose` changes only the console while the runs go on: it prints every result of every fault run (with
+  failures as `FAILED (to confirm)`) and how many answers each run changed. The final summary, `report.md` and
+  `report.json` are the same with or without it.
 - `--attribution` and `--margin` change how requests are matched to tests (see [Preview
   limitations](#preview-limitations)). Leave them at their defaults unless you are investigating attribution.
 
@@ -150,9 +164,15 @@ From one run's `report.md`:
 - DETECTED (timeout): 3
 - NOT_EXERCISED: 9 (test, fault run) pairs where, in the baseline, the test sent no request to that endpoint; ...
 
+### change-number on `POST http://127.0.0.1:4182/api/quote`: 2 tests still passed
+
+First change seen: $.totalCents 1200 → 2400
+
+- [chromium] shop.spec.ts:21 › checkout confirms the order
+- [chromium] shop.spec.ts:28 › checkout rejects an invalid email
+
 | Outcome | Test | Endpoint | Fault | Evidence |
 | --- | --- | --- | --- | --- |
-| WEAKNESS_CANDIDATE | [chromium] shop.spec.ts:21 › checkout confirms the order | `POST http://127.0.0.1:4182/api/quote` | change-number | passed although its answer changed: $.totalCents 1200 → 2400 |
 | DETECTED (assertion) | [chromium] shop.spec.ts:14 › cart total adds up the products | `POST http://127.0.0.1:4182/api/quote` | change-number | $.totalCents 1800 → 3600; failed: Error: expect(locator).toHaveText(expected) failed |
 ```
 
@@ -228,14 +248,29 @@ request with its headers and cookies, `Authorization` included. Treat `runs/` li
   and that Playwright reused (`reuseExistingServer`) is not stopped. If Quick Mode is killed hard (Task Manager,
   `kill -9`, closing the terminal), it cannot clean up; the next run lists what is left (see
   [Troubleshooting](#troubleshooting)).
-- **Findings come per fault run.** The first finding appears when the first fault run ends, which takes a while if
-  that run reruns many tests.
+- **Findings come per fault run.** The first finding appears when the first fault run ends. Fault runs go smallest
+  first (fewest tests rerun), but in a suite where every endpoint is used by many tests the first run still takes a
+  while.
+- **Test data may be left behind.** Faults can stop your tests' own cleanup (for example, a failed DELETE), so test
+  data may be left behind. Run Quick Mode against a local or disposable environment, never a shared one.
 - **Not supported:** a `proxy` already set in your config (Quick Mode replaces it), remote browsers
   (`connectOptions`), more workers than `max(16, number of CPUs)`, and Playwright versions without `--test-list`.
   Retries are turned off during Quick Mode runs.
 - **Platforms:** tested on Windows 11. This repository's GitHub workflow runs it on Ubuntu; macOS is untested.
 
 ## Troubleshooting
+
+**"running scripts is disabled on this system"** (Windows PowerShell). PowerShell refuses to run `npx.ps1`. Use
+`npx.cmd` instead of `npx`, or run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
+
+**"Ok to proceed?"** npm asks this before it downloads a package that `npx` runs for the first time. The commands on
+this page pass `-y`, which answers yes.
+
+**Warnings about install scripts for esbuild.** During install, npm may print warnings about install scripts for
+esbuild (used by tsx). They are harmless; Quick Mode runs without them.
+
+**More detail while it runs.** By default the console shows one line per fault run and the weakness candidates. Add
+`--verbose` to see every test's result as each fault run ends.
 
 **"NO REQUESTS WERE INTERCEPTED"** (or "No JSON API answers were intercepted"). The browser did not send API calls
 through Quick Mode's proxy, so no fault could be delivered. Check that:

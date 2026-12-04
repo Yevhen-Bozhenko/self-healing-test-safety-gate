@@ -17,13 +17,16 @@ reported as a weakness candidate for you to look at; your tests and your Playwri
 From your project folder (the one with `playwright.config.ts`), run this, then open `safety-gate-quick/report.md`:
 
 ```bash
-npx github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
 ```
+
+On Windows PowerShell: if you see "running scripts is disabled", use `npx.cmd` instead of `npx`, or run
+`Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once.
 
 If your config is in another folder or has another name, add `--config path/to/playwright.config.ts`.
 
-The 6-test demo in this repository takes about 1.5 minutes; larger suites take longer. Findings appear in the console
-as they come in.
+The 6-test demo in this repository takes about 1.5 minutes; larger suites take longer. The console prints one line
+per fault run with its counts, and each weakness candidate as it is found (add `--verbose` to see every test's result).
 
 ## Reading the results
 
@@ -52,6 +55,8 @@ test would not notice. The test "cart total adds up the products" caught the sam
   (`connectOptions`) are not supported.
 - The faults are generic: each weakness candidate needs a person to judge it, and Quick Mode never returns ACCEPT.
 - If Quick Mode is killed hard, processes it started can be left running; the next run lists them.
+- Faults can stop your tests' own cleanup (for example, a failed DELETE), so test data may be left behind. Run Quick
+  Mode against a local or disposable environment, never a shared one.
 
 **Share `report.md`, not the `runs/` folder.**
 
