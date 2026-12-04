@@ -7,7 +7,8 @@ reported as a weakness candidate for you to look at; your tests and your Playwri
 
 ## Requirements
 
-- Node.js 22.13 or newer, and `@playwright/test` installed in your project (tested with 1.60 and 1.65).
+- Node.js 22.13 or newer, and `@playwright/test` **1.56 or newer** installed in your project (tested with 1.60 and
+  1.65). Older versions lack `--test-list`, which Quick Mode needs; it stops with a message before running anything.
 - Chromium: Quick Mode runs only your Chromium projects.
 - Your app's API calls must be made by the browser (fetch/XHR), over HTTP or HTTPS. Requests sent by your test code
   or by the server are not seen.
@@ -57,8 +58,12 @@ test would not notice. The test "cart total adds up the products" caught the sam
 - If Quick Mode is killed hard, processes it started can be left running; the next run lists them.
 - Faults can stop your tests' own cleanup (for example, a failed DELETE), so test data may be left behind. Run Quick
   Mode against a local or disposable environment, never a shared one.
+- A `proxy` set in your Playwright config (for example a corporate proxy) is replaced by Quick Mode's own, so requests
+  to external hosts may fail behind a corporate proxy.
+- Quick Mode exits with 0 even when it finds weakness candidates: it is a screening tool, not a CI gate.
 
-**Share `report.md`, not the `runs/` folder.**
+**Share `report.md`, not the `runs/` folder.** The report contains your app's host names and API paths, so check it
+before you share it publicly.
 
 ## Feedback
 

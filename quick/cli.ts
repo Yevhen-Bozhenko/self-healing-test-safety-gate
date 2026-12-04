@@ -14,7 +14,7 @@ import { DEFAULT_ATTRIBUTION, type AttributionOptions, type Strategy } from './a
 import { beginState, findLeftovers, stopAll, stopCommands } from './processes.js';
 import { startProxy, type Proxy, type ProxyEvent } from './proxy.js';
 import { byOutcome, findingLine, progressLine, terminalSummary, titleOf, toMarkdown, UNSUPPORTED, type QuickReport } from './report.js';
-import { runPlaywright, type RunContext, type RunData } from './run.js';
+import { MIN_PLAYWRIGHT, runPlaywright, supportsTestList, type RunContext, type RunData } from './run.js';
 import { findConfig, removeStale, removeTempConfig, writeTempConfig } from './temp-config.js';
 
 const HELP = `Safety Gate Quick Mode (preview)
@@ -134,6 +134,17 @@ function playwrightCliFor(configDir: string): string {
   throw new UsageError(`@playwright/test is not installed for ${configDir}. Run npm install in your project first.`);
 }
 
+/** Stops before any run if the project's Playwright has no --test-list (cli.js sits next to its package.json). */
+function checkPlaywrightVersion(playwrightCli: string): void {
+  let version = 'unknown';
+  try {
+    version = String((JSON.parse(fs.readFileSync(path.join(path.dirname(playwrightCli), 'package.json'), 'utf8')) as { version?: unknown }).version);
+  } catch { /* reported as unknown below */ }
+  if (!supportsTestList(version)) {
+    throw new UsageError(`Quick Mode needs @playwright/test ${MIN_PLAYWRIGHT} or newer (it reruns selected tests with --test-list, added in 1.56); this project has ${version} (${playwrightCli}). Update it with: npm install -D @playwright/test@latest`);
+  }
+}
+
 let tempConfig: string | undefined;
 let proxy: Proxy | undefined;
 /** Stops the process tree this run started (Playwright, browsers, webServer) and removes the temp config. */
@@ -151,6 +162,7 @@ export async function main(argv: string[]): Promise<number> {
   if (!config) throw new UsageError(opts.config ? `config not found: ${opts.config}` : `no playwright.config.* in ${cwd}; pass --config <file>`);
   const configDir = path.dirname(config);
   const playwrightCli = playwrightCliFor(configDir);
+  checkPlaywrightVersion(playwrightCli);
   const warnings: string[] = [];
   for (const stale of removeStale(configDir)) say(`Removed a temporary config left by a Quick Mode run that was killed: ${stale}`);
   for (const left of findLeftovers()) {
@@ -173,7 +185,8 @@ export async function main(argv: string[]): Promise<number> {
     process.on(signal, () => {
       say(`\nSafety Gate Quick Mode: ${signal} received, cleaning up.`);
       cleanup();
-      process.exit(130);
+      // 128 + signal number: 143 for SIGTERM, as a shell reports a process it terminated; 130 otherwise (Ctrl+C).
+      process.exit(signal === 'SIGTERM' ? 143 : 130);
     });
   }
   process.on('exit', cleanup);
@@ -296,7 +309,8 @@ export async function main(argv: string[]): Promise<number> {
   const report: QuickReport = {
     tool: 'safety-gate-quick-mode',
     preview: true,
-    config,
+    // Relative to the folder Quick Mode was run in: an absolute path can show the user's name (C:\Users\<name>\...).
+    config: path.relative(cwd, config) || config,
     warnings,
     projectsNotRun: baseline.dropped,
     baseline: { tests: tests.length, passed: passing.size, failed: failed.map(t => `${titleOf(t, t.id)} (${t.status})`), expectedFailures: expectedFail.map(t => titleOf(t, t.id)), skipped: tests.filter(t => t.status === 'skipped').length, seconds: baseline.seconds },

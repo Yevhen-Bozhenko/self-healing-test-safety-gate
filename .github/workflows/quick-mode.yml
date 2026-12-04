@@ -53,10 +53,19 @@ jobs:
           set -m   # own process group, so the background job doesn't ignore SIGINT
           node ../../bin.mjs quick > sigint.log 2>&1 &
           pid=$!
-          sleep 20
+          # Signal during a fault run: wait (up to 90 s) until the first fault run has started, then 5 s into it.
+          for i in $(seq 90); do grep -Eq '^Fault runs planned: [1-9]' sigint.log && break; sleep 1; done
+          sleep 5
           kill -INT $pid
           code=0; wait $pid || code=$?
           echo "Quick Mode exit code after SIGINT: $code"
+          # The step must not pass by accident: a fault run had started, and Quick Mode did not finish or crash first.
+          if ! grep -Eq '^Fault runs planned: [1-9]' sigint.log; then
+            cat sigint.log; echo "No fault run had started before SIGINT"; exit 1
+          fi
+          if [ "$code" -ne 130 ]; then
+            cat sigint.log; echo "Expected exit code 130 after SIGINT, got $code"; exit 1
+          fi
           sleep 3
           left=$(find . -maxdepth 1 -name '.safety-gate-quick-*')
           procs=$(pgrep -af 'chrome|headless_shell|playwright test|safety-gate-quick|@playwright/test/cli|demo-app/server' | grep -v pgrep || true)
@@ -71,10 +80,17 @@ jobs:
           set -m   # own process group, like the SIGINT step
           node ../../bin.mjs quick > sigterm.log 2>&1 &
           pid=$!
-          sleep 20
+          for i in $(seq 90); do grep -Eq '^Fault runs planned: [1-9]' sigterm.log && break; sleep 1; done
+          sleep 5
           kill -TERM $pid
           code=0; wait $pid || code=$?
           echo "Quick Mode exit code after SIGTERM: $code"
+          if ! grep -Eq '^Fault runs planned: [1-9]' sigterm.log; then
+            cat sigterm.log; echo "No fault run had started before SIGTERM"; exit 1
+          fi
+          if [ "$code" -ne 143 ]; then
+            cat sigterm.log; echo "Expected exit code 143 after SIGTERM, got $code"; exit 1
+          fi
           sleep 3
           left=$(find . -maxdepth 1 -name '.safety-gate-quick-*')
           procs=$(pgrep -af 'chrome|headless_shell|playwright test|safety-gate-quick|@playwright/test/cli|demo-app/server' | grep -v pgrep || true)

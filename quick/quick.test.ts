@@ -5,7 +5,7 @@ import { attribute, type TestWindow } from './attribution.js';
 import { describeItem, endpointOf, mutate, redactUrl } from './faults.js';
 import { posixKillPlan, stopCommands, treeOf, type ProcessInfo } from './processes.js';
 import type { ProxyEvent } from './proxy.js';
-import type { RunData, TestRecord } from './run.js';
+import { supportsTestList, type RunData, type TestRecord } from './run.js';
 import { groupWeakness, progressLine, terminalSummary, toMarkdown, UNSUPPORTED, type QuickReport } from './report.js';
 import { BROWSER_OF_SOURCE } from './temp-config.js';
 
@@ -210,6 +210,13 @@ test('weakness candidates are grouped by fault and endpoint, one item per cause,
   assert.match(term, new RegExp(`http-500 on ${E2}: 2 tests still passed`));
   assert.equal(term.match(/http-500 on GET http:\/\/h\/b/g)!.length, 1);
   assert.equal(progressLine(2, 5, { endpoint: E2, fault: 'http-500' }, results, 98.2), `  [2/5] http-500 on ${E2}: 4 weakness candidates, 1 failed (to confirm), 0 inconclusive (98 s)`);
+});
+
+// ---- Playwright version ----
+
+test('--test-list needs Playwright 1.56 or newer; an unreadable version is refused', () => {
+  for (const v of ['1.56.0', '1.56.0-beta-1', '1.60.2', '1.65.1', '2.0.0']) assert.equal(supportsTestList(v), true, v);
+  for (const v of ['1.55.1', '1.40.0', '0.99.0', 'unknown', '']) assert.equal(supportsTestList(v), false, v);
 });
 
 // ---- processes ----

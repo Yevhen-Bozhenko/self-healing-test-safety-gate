@@ -58,6 +58,8 @@ const SECTIONS: { outcome: Result['outcome']; heading: string; intro: string }[]
 export function toMarkdown(report: QuickReport): string {
   const lines: string[] = [];
   lines.push('# Safety Gate Quick Mode report (preview)', '');
+  lines.push('> **Before you share this report:** it contains your app\'s host names and API paths. Check it before you post it');
+  lines.push('> publicly, for example in a GitHub issue.', '');
   lines.push(`Config: \`${report.config}\``, '');
   lines.push('> Quick Mode is a screening run, not the Full Gate. It never returns ACCEPT. A WEAKNESS_CANDIDATE is a test to look at,');
   lines.push('> not a proven gap; a DETECTED test failed after its answer changed, which does not prove it checked the right requirement.', '');

@@ -49,6 +49,21 @@ export interface RunContext {
   extraArgs: readonly string[];
 }
 
+/**
+ * The first @playwright/test version with `--test-list`, which every fault run and the clean rerun use. Confirmed in
+ * Playwright's source: the option is absent from packages/playwright/src/program.ts at tag v1.55.0 and present at
+ * v1.56.0 (also in the 1.56 release notes).
+ */
+export const MIN_PLAYWRIGHT = '1.56.0';
+
+/** Whether a Playwright version (such as 1.65.1 or 1.56.0-beta-1) has `--test-list`. Unparseable: false. */
+export function supportsTestList(version: string): boolean {
+  const m = /^(\d+)\.(\d+)/.exec(version);
+  if (!m) return false;
+  const [, major, minor] = m.map(Number) as [number, number, number];
+  const [minMajor, minMinor] = MIN_PLAYWRIGHT.split('.').map(Number) as [number, number];
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
 
 export async function runPlaywright(ctx: RunContext, label: string, testList?: readonly string[]): Promise<RunData> {
   const dir = path.join(ctx.outDir, 'runs', label);

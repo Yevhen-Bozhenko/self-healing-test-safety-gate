@@ -6,8 +6,10 @@ codes, the output folder, how requests are matched to tests, process cleanup, tr
 ## Requirements
 
 - **Node.js 22.13 or newer** (tested with 24.18; the GitHub workflow uses 22).
-- **Playwright Test** installed in your project (`@playwright/test`). Tested with **1.60** and **1.65**. It needs a
-  version that supports `--test-list`.
+- **Playwright Test** installed in your project (`@playwright/test`). Tested with **1.60** and **1.65**. It needs
+  **1.56 or newer**, the first version with `--test-list` (absent from Playwright's `program.ts` at v1.55.0, present at
+  v1.56.0, and listed in the 1.56 release notes). With an older version Quick Mode stops with a message (exit code `2`)
+  before the baseline run.
 - **Chromium.** Quick Mode runs only your Chromium projects. Install the browser your Playwright version expects with
   `npx playwright install chromium` if your tests don't already run on this machine.
 - **Your app must call its API from the browser over HTTP or HTTPS** (`fetch` or `XMLHttpRequest`, answers with a
@@ -103,8 +105,11 @@ After --, --reporter, --config/-c and --retries are refused: Quick Mode sets the
 
 ## Exit codes
 
-Exit codes: `0` report written, `1` internal error, `2` setup error (no config, Playwright not installed, the baseline
-did not start), `130` interrupted.
+Exit codes: `0` report written, `1` internal error, `2` setup error (no config, Playwright not installed or older than
+1.56, the baseline did not start), `130` interrupted (Ctrl+C, SIGINT), `143` terminated (SIGTERM).
+
+`0` does not mean no weakness was found: Quick Mode exits with `0` whenever it writes the report, weakness candidates
+or not. It is a screening tool, not a CI gate.
 
 ## Reading the results
 
@@ -253,8 +258,14 @@ request with its headers and cookies, `Authorization` included. Treat `runs/` li
   while.
 - **Test data may be left behind.** Faults can stop your tests' own cleanup (for example, a failed DELETE), so test
   data may be left behind. Run Quick Mode against a local or disposable environment, never a shared one.
-- **Not supported:** a `proxy` already set in your config (Quick Mode replaces it), remote browsers
-  (`connectOptions`), more workers than `max(16, number of CPUs)`, and Playwright versions without `--test-list`.
+- **Your config's proxy is replaced.** A `proxy` set in your Playwright config (for example a corporate proxy) is
+  replaced by Quick Mode's own, and Quick Mode's proxy connects to every host directly. Behind a corporate proxy,
+  requests to external hosts may therefore fail.
+- **Not a CI gate.** Quick Mode exits with `0` even when it finds weakness candidates: it is a screening tool, and
+  each candidate needs a person to judge it.
+- **Not supported:** a `proxy` already set in your config (Quick Mode replaces it, see above), remote browsers
+  (`connectOptions`), more workers than `max(16, number of CPUs)`, and Playwright versions older than 1.56 (no
+  `--test-list`).
   Retries are turned off during Quick Mode runs.
 - **Platforms:** tested on Windows 11. This repository's GitHub workflow runs it on Ubuntu; macOS is untested.
 
