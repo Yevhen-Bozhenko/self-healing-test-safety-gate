@@ -1,6 +1,6 @@
 {
   "name": "self-healing-test-safety-gate",
-  "version": "1.0.0",
+  "version": "1.1.0-preview",
   "private": true,
   "description": "Verify that an AI-repaired Playwright test still catches the bugs it is supposed to catch.",
   "license": "MIT",

@@ -9,8 +9,31 @@ not because a selector broke.**
 It works with Playwright Test and TypeScript, needs no changes to the application under test, and ships
 with a demo app, 12 experiment scenarios, independent requirement probes, and a self-test reporting correct gate decisions and one known false acceptance.
 
-**Version 1.0.0: the Full Gate and the official experiment (November 2026).** To reproduce the experiment
-exactly, check out tag `official-freeze-b8ff4b8`. The published evidence is at tag `official-results-8740d1c`.
+## Two parts, two versions
+
+| | Full Gate | Quick Mode |
+| --- | --- | --- |
+| Version | [v1.0.0](https://github.com/Yevhen-Bozhenko/self-healing-test-safety-gate/tree/v1.0.0) | v1.1.0-preview |
+| Purpose | Verify AI-repaired tests before they merge | Discover potential test weaknesses |
+| Adoption | Project-specific integration (guide below) | About five minutes (target, not yet independently confirmed) |
+| Test modifications | Required: tests use the oracle's fixture and checks | None: no test or config changes |
+| Protected oracle | Required | Not required |
+| Fault injection | Requirement-specific | Generic (JSON API answers) |
+| Result | ACCEPT, REJECT, ESCALATED or INCONCLUSIVE, with a rule ID and an exit code for CI | Weakness candidates for a person to review; never ACCEPT |
+| Evidence | Official controlled experiment (36 Playwright Healer attempts) | Preliminary trials by the author |
+
+The official experiment evaluated the Full Gate only. Quick Mode was built afterwards and is not part of it.
+
+**Try Quick Mode** from a Playwright project folder (Node.js 22.13+, Playwright 1.56+, Chromium; run it against a
+local or disposable environment), then open `safety-gate-quick/report.md`:
+
+```bash
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#v1.1.0-preview quick
+```
+
+On Windows PowerShell, use `npx.cmd` if scripts are blocked. It exits with 0 when it writes the report, whether
+or not it finds weakness candidates, and with a non-zero code on setup or internal errors
+([exit codes](quick/DETAILS.md#exit-codes)).
 
 ## Quick start
 
@@ -132,14 +155,14 @@ Protect `gate/`, `oracle/`, `samples/` and the CI workflow from AI edits. A prom
 experiment, the authoritative gate runs from a pristine copy outside the healer's workspace and takes only the
 candidate test file from it (protocol, "Isolation").
 
-## Quick Mode (preview)
+## Quick Mode (v1.1.0-preview)
 
 Quick Mode checks whether an existing Playwright suite notices when the app's API answers go wrong, with no changes
 to the tests or the config. It runs the suite through a local proxy, breaks one JSON API endpoint's answers at a time,
 and reports which tests still pass. It is a screening run, not the gate described above, and never returns ACCEPT.
 
 ```bash
-npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#v1.1.0-preview quick
 ```
 
 Requirements, how to read the results and the main limitations: [quick/README.md](quick/README.md). Options, the
@@ -164,6 +187,11 @@ and three AI-assisted. They are reported separately.
 
 The adversarial gate self-test recorded 37 correct decisions
 and one known false acceptance.
+
+The experiment is frozen. To reproduce it, check out tag `official-freeze-b8ff4b8`; the published evidence is
+at tag `official-results-8740d1c`. `main` has changed since the freeze (Quick Mode was added, and
+`package.json`, `package-lock.json` and `tsconfig.json` changed), so the experiment runner will not continue an
+experiment folder prepared from the freeze unless you pass `--use-frozen`.
 
 ## Running the experiment
 
@@ -292,13 +320,19 @@ This code shares nothing with `oracle/` or `gate/`, so adjudication does not inh
 ## Repository layout
 
 ```text
+# Full Gate: gate/, oracle/, samples/
 gate/         generic, reusable: run a spec, classify runs, apply rules R2-R7 (+ unit tests)
 oracle/       project-specific, protected: requirements, checks, faults, fixture, probes, scenario registry
+samples/      known-good and known-bad repairs + the gate self-test
+
+# Official experiment: experiment/, demo-app/, tests/, docs/, results/
 experiment/   the experiment runner: prepare, judge, summarize (+ unit tests and an end-to-end validation)
 demo-app/     the demo application under test and the adjudication reader
 tests/        the team's starting tests (written for the original UI)
-samples/      known-good and known-bad repairs + the gate self-test
 docs/         experiment protocol, healer prompt template
+results/      official experiment results and evidence (frozen, tag official-results-8740d1c)
+
+# Quick Mode: quick/
 quick/        Quick Mode (preview): proxy, temporary config, lifecycle reporter, report (+ unit tests, spikes)
 ```
 

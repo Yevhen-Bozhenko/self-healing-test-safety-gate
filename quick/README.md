@@ -18,7 +18,7 @@ reported as a weakness candidate for you to look at; your tests and your Playwri
 From your project folder (the one with `playwright.config.ts`), run this, then open `safety-gate-quick/report.md`:
 
 ```bash
-npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#v1.1.0-preview quick
 ```
 
 On Windows PowerShell: if you see "running scripts is disabled", use `npx.cmd` instead of `npx`, or run

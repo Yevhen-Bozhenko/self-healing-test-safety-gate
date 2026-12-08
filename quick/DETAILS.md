@@ -24,7 +24,7 @@ From your own project folder (the one with `playwright.config.ts` or `.js`, `.mj
 
 ```bash
 npx playwright install chromium     # skip if your tests already run on this machine
-npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#v1.1.0-preview quick
 ```
 
 The `npx -y github:` command downloads Quick Mode from GitHub into npm's cache (`-y` skips npm's "Ok to proceed?"
@@ -45,13 +45,13 @@ the end, weakness candidates are listed grouped by fault and endpoint. Then open
 If your config is not in the current folder or has another name, point at it:
 
 ```bash
-npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick --config e2e/playwright.config.ts
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#v1.1.0-preview quick --config e2e/playwright.config.ts
 ```
 
 To try it on part of the suite first, pass Playwright arguments after `--`, and cap the number of Playwright runs:
 
 ```bash
-npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#feature/quick-mode quick --max-runs 4 -- --grep "checkout"
+npx -y github:Yevhen-Bozhenko/self-healing-test-safety-gate#v1.1.0-preview quick --max-runs 4 -- --grep "checkout"
 ```
 
 Add `safety-gate-quick/` to your `.gitignore`.
