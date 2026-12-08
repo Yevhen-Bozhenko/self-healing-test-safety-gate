@@ -9,6 +9,9 @@ not because a selector broke.**
 It works with Playwright Test and TypeScript, needs no changes to the application under test, and ships
 with a demo app, 12 experiment scenarios, independent requirement probes, and a self-test reporting correct gate decisions and one known false acceptance.
 
+**Version 1.0.0: the Full Gate and the official experiment (November 2026).** To reproduce the experiment
+exactly, check out tag `official-freeze-b8ff4b8`. The published evidence is at tag `official-results-8740d1c`.
+
 ## Quick start
 
 Requirements: Node.js 22+, npm.
@@ -104,7 +107,7 @@ The full rules are in [docs/experiment-protocol.md](docs/experiment-protocol.md)
 
 These are hand-written examples of repair patterns, not output from any AI tool.
 
-## Use it in your project
+## Integration guide: use the Full Gate in your project
 
 1. **Copy `gate/`** unchanged. It knows nothing about the demo app.
 2. **Write your oracle** in `oracle/requirements.ts`: requirements, one contract per observable check
